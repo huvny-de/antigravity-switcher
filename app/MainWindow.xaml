@@ -131,7 +131,7 @@
                 </StackPanel>
 
                 <StackPanel Grid.Column="1" Orientation="Horizontal">
-                    <Button x:Name="BtnPin" Style="{StaticResource WindowCtrlButton}" Content="📌" ToolTip="Ghim cửa sổ trên cùng" Click="BtnPin_Click"/>
+                    <Button x:Name="BtnPin" Style="{StaticResource WindowCtrlButton}" Content="📌" Foreground="Cyan" ToolTip="Ghim cửa sổ trên cùng" Click="BtnPin_Click"/>
                     <Button x:Name="BtnMin" Style="{StaticResource WindowCtrlButton}" Content="―" ToolTip="Thu nhỏ" Click="BtnMin_Click"/>
                     <Button x:Name="BtnClose" Style="{StaticResource WindowCtrlButton}" Content="✕" ToolTip="Đóng" Click="BtnClose_Click"/>
                 </StackPanel>
@@ -172,7 +172,7 @@
 
                     <!-- Weekly Limit -->
                     <Grid Margin="0,0,0,3">
-                        <TextBlock Text="Gemini Weekly Limit" FontSize="11" Foreground="#CBD5E1"/>
+                        <TextBlock x:Name="TxtWeeklyTitle" Text="Gemini Weekly Limit" FontSize="11" Foreground="#CBD5E1"/>
                         <TextBlock x:Name="TxtWeeklyPct" Text="--%" FontSize="11" FontWeight="Bold" Foreground="#38BDF8" HorizontalAlignment="Right"/>
                     </Grid>
                     <Border Height="7" CornerRadius="3.5" Background="#0F1420" Margin="0,0,0,2">
@@ -182,7 +182,7 @@
 
                     <!-- 5-Hour Limit -->
                     <Grid Margin="0,0,0,3">
-                        <TextBlock Text="Rolling 5-Hour Limit" FontSize="11" Foreground="#CBD5E1"/>
+                        <TextBlock x:Name="Txt5hTitle" Text="Rolling 5-Hour Limit" FontSize="11" Foreground="#CBD5E1"/>
                         <TextBlock x:Name="Txt5hPct" Text="--%" FontSize="11" FontWeight="Bold" Foreground="#34D399" HorizontalAlignment="Right"/>
                     </Grid>
                     <Border Height="7" CornerRadius="3.5" Background="#0F1420" Margin="0,0,0,2">
