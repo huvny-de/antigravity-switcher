@@ -17,7 +17,9 @@ A lightweight, translucent modern desktop widget for Windows designed to seamles
   
 - **📊 Real-time Quota Gauges (Gemini + Claude/GPT)**:
   - Separate **Weekly** and **5-Hour** gauges for both model groups, matching Antigravity's *View Usage* panel.
-  - Merges `retrieveUserQuotaSummary` with per-model `retrieveUserQuota` data, because Google omits the Gemini group for some tiers (e.g. Google AI Ultra). When only a floor is known the gauge shows `≥N%`.
+  - Prefers the local language server's `RetrieveUserQuotaSummary` for the active account when the server exposes an authenticated quota session and confirms the account email. Saved accounts use Google's Cloud Code quota endpoints.
+  - If the desktop RPC and Cloud Code summary omit Gemini's weekly bucket, the active account can also use `agy -p /usage --output-format json` from the installed Antigravity CLI. The reading is used when it provides a weekly bucket and the live Windows sign-in still matches.
+  - When only a floor is known the gauge shows `≥N%`.
   - Disabled windows (e.g. 5H locked after the weekly limit runs out) are shown as `khoá`, not as 100%.
   - Dynamic status indicators:
     - 🟢 Green (> 40% quota remaining)
@@ -109,7 +111,7 @@ The compiled standalone executable and runtime assets will be generated in `./pu
 ## 🏛️ Architecture & Security
 
 - **Credential Storage**: Uses Windows Native `Advapi32.dll` APIs (`CredReadW`, `CredWriteW`, `CredDeleteW`, `CredEnumerateW`) targeting `gemini:antigravity` and namespaced profiles `gemini:antigravity_profile_*`.
-- **Quota Endpoints**: Queries `v1internal:retrieveUserQuotaSummary`, `v1internal:retrieveUserQuota` and `v1internal:loadCodeAssist` on the Cloud Code endpoint Antigravity itself uses (read from the `language_server` `--cloud_code_endpoint` flag, default `https://cloudcode-pa.googleapis.com`).
+- **Quota Endpoints**: Queries `v1internal:retrieveUserQuotaSummary`, `v1internal:retrieveUserQuota` and `v1internal:loadCodeAssist` on the Cloud Code endpoint Antigravity itself uses (read from the `language_server` `--cloud_code_endpoint` flag, default `https://daily-cloudcode-pa.googleapis.com`).
 - **Identity**: Emails are verified via `https://www.googleapis.com/oauth2/v2/userinfo` (cached per refresh token for the app session).
 - **Silent Refresh**: Expired tokens are refreshed against `https://oauth2.googleapis.com/token` using the standard OAuth 2.0 Refresh Token Grant flow.
 

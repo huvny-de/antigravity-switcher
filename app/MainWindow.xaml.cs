@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Management;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -168,7 +169,10 @@ namespace app
 
         #region Antigravity core detection
 
-        private readonly record struct CoreInfo(bool Running, string Endpoint, string UserAgent);
+        private readonly record struct CoreInfo(int[] ProcessIds, string Endpoint, string UserAgent)
+        {
+            public bool Running => ProcessIds.Length > 0;
+        }
 
         private static string? ExtractLastFlag(string text, string flagName)
         {
@@ -190,15 +194,14 @@ namespace app
         /// <summary>Reads the Cloud Code endpoint and user agent Antigravity's language_server was launched with.</summary>
         private CoreInfo GetCoreInfo()
         {
-            string? endpoint = null, ideVersion = null, uaName = null;
-            bool running = false;
+            string? endpoint = null, ideVersion = null, uaName = null, subclient = null;
 
             var procs = Process.GetProcessesByName("language_server");
+            int[] processIds = procs.Select(proc => proc.Id).ToArray();
             try
             {
                 foreach (var proc in procs)
                 {
-                    running = true;
                     try
                     {
                         using var searcher = new ManagementObjectSearcher($"SELECT CommandLine FROM Win32_Process WHERE ProcessId = {proc.Id}");
@@ -211,6 +214,7 @@ namespace app
                                 endpoint ??= ExtractLastFlag(cmd, "--cloud_code_endpoint")?.TrimEnd('/');
                                 ideVersion ??= ExtractLastFlag(cmd, "--override_ide_version");
                                 uaName ??= ExtractLastFlag(cmd, "--override_user_agent_name");
+                                subclient ??= ExtractLastFlag(cmd, "--subclient_type");
                             }
                         }
                     }
@@ -225,7 +229,7 @@ namespace app
                 }
             }
 
-            if ((endpoint == null && _cachedEndpoint == null) || (uaName == null && _cachedUserAgent == null))
+            if ((endpoint == null && _cachedEndpoint == null) || (ideVersion == null && _cachedUserAgent == null))
             {
                 // Antigravity is not running: recover the flags from its last launch.
                 string logPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Antigravity", "logs", "main.log");
@@ -237,6 +241,7 @@ namespace app
                         endpoint ??= ExtractLastFlag(text, "--cloud_code_endpoint")?.TrimEnd('/');
                         ideVersion ??= ExtractLastFlag(text, "--override_ide_version");
                         uaName ??= ExtractLastFlag(text, "--override_user_agent_name");
+                        subclient ??= ExtractLastFlag(text, "--subclient_type");
                     }
                 }
                 catch { }
@@ -247,14 +252,18 @@ namespace app
                 _cachedEndpoint = endpoint;
             }
 
-            string? userAgent = !string.IsNullOrEmpty(uaName) && !string.IsNullOrEmpty(ideVersion) ? $"{uaName}/{ideVersion}" : uaName;
-            if (!string.IsNullOrEmpty(userAgent))
+            string arch = RuntimeInformation.OSArchitecture == Architecture.X64
+                ? "amd64" : RuntimeInformation.OSArchitecture.ToString().ToLowerInvariant();
+            if (!string.IsNullOrEmpty(ideVersion))
             {
-                _cachedUserAgent = userAgent;
+                string name = uaName ?? GoogleAccountService.DefaultUserAgent;
+                _cachedUserAgent = string.Equals(subclient, "hub", StringComparison.OrdinalIgnoreCase)
+                    ? $"{name}/hub/{ideVersion} windows/{arch}"
+                    : $"{name}/{ideVersion} (aidev_client; os_type=windows; arch={arch})";
             }
 
             return new CoreInfo(
-                running,
+                processIds,
                 _cachedEndpoint ?? GoogleAccountService.DefaultEndpoint,
                 _cachedUserAgent ?? GoogleAccountService.DefaultUserAgent);
         }
@@ -458,7 +467,30 @@ namespace app
                 return (new SnapshotResult(SnapshotStatus.Ok, cached.Snapshot), false);
             }
 
-            var result = await _google.FetchSnapshotAsync(target, blob, core.Endpoint, core.UserAgent);
+            var cloudTask = _google.FetchSnapshotAsync(target, blob, core.Endpoint, core.UserAgent);
+            bool verifiedActive = target == ActiveTarget && key != UnverifiedActiveKey;
+            var local = verifiedActive
+                ? await AntigravityQuotaService.TryFetchAsync(core.ProcessIds, key)
+                : null;
+            var result = await cloudTask;
+            if (verifiedActive && !QuotaParser.HasReportedWeekly(local?.Gemini) &&
+                !QuotaParser.HasReportedWeekly(result.Snapshot?.Gemini))
+            {
+                var cli = await AntigravityCliQuotaService.TryFetchAsync(blob);
+                if (QuotaParser.HasReportedWeekly(cli?.Gemini))
+                {
+                    local = new SummaryGroups(
+                        QuotaParser.PreferSummary(local?.Gemini, cli?.Gemini),
+                        QuotaParser.PreferSummary(local?.ThirdParty, cli?.ThirdParty));
+                }
+            }
+            if (local != null)
+            {
+                result = new SnapshotResult(SnapshotStatus.Ok, new AccountSnapshot(
+                    QuotaParser.PreferSummary(local.Gemini, result.Snapshot?.Gemini),
+                    QuotaParser.PreferSummary(local.ThirdParty, result.Snapshot?.ThirdParty),
+                    result.Snapshot?.Plan));
+            }
             if (result.Status == SnapshotStatus.Ok && result.Snapshot != null)
             {
                 _snapshotCache[key] = (result.Snapshot, DateTime.Now);

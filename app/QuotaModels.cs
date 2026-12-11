@@ -9,7 +9,8 @@ namespace app
     /// <see cref="Percent"/> &lt; 0 means the server did not report it.
     /// <see cref="IsLowerBound"/> means only a floor is known ("at least N%").
     /// </summary>
-    public readonly record struct QuotaWindow(double Percent, DateTime? ResetLocal, bool Disabled, bool IsLowerBound = false)
+    public readonly record struct QuotaWindow(
+        double Percent, DateTime? ResetLocal, bool Disabled, bool IsLowerBound = false, bool IsReported = false)
     {
         public static QuotaWindow Unknown => new(-1, null, false);
 
@@ -50,8 +51,42 @@ namespace app
 
         private const double FullPercent = 99.95;
 
+        public static SummaryGroups? ParseCliSummary(JsonElement root)
+        {
+            if (root.ValueKind != JsonValueKind.Object) return null;
+            if (root.TryGetProperty("status", out var status) &&
+                (status.ValueKind != JsonValueKind.String || status.GetString() != "SUCCESS"))
+            {
+                return null;
+            }
+            if (root.TryGetProperty("num_turns", out var turns) &&
+                (turns.ValueKind != JsonValueKind.Number || !turns.TryGetInt32(out int count) || count != 0))
+            {
+                return null;
+            }
+            if (root.TryGetProperty("command", out var command))
+            {
+                if (GetString(command, "name") != "usage" || !command.TryGetProperty("data", out root))
+                {
+                    return null;
+                }
+            }
+
+            var summary = ParseSummary(root);
+            return summary.Gemini == null && summary.ThirdParty == null ? null : summary;
+        }
+
         public static SummaryGroups ParseSummary(JsonElement root)
         {
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                return new SummaryGroups(null, null);
+            }
+            if (root.TryGetProperty("response", out var response) && response.ValueKind == JsonValueKind.Object)
+            {
+                root = response;
+            }
+
             QuotaGroup? gemini = null, thirdParty = null;
             if (!root.TryGetProperty("groups", out var groups) || groups.ValueKind != JsonValueKind.Array)
             {
@@ -60,43 +95,61 @@ namespace app
 
             foreach (var g in groups.EnumerateArray())
             {
-                if (!g.TryGetProperty("buckets", out var buckets) || buckets.ValueKind != JsonValueKind.Array)
+                if (g.ValueKind != JsonValueKind.Object ||
+                    !g.TryGetProperty("buckets", out var buckets) || buckets.ValueKind != JsonValueKind.Array)
                 {
                     continue;
                 }
 
-                Family family = FamilyFromGroupName(GetString(g, "displayName"));
-                var weekly = QuotaWindow.Unknown;
-                var fiveHour = QuotaWindow.Unknown;
+                Family groupFamily = FamilyFromGroupName(GetString(g, "displayName") ?? GetString(g, "name"));
 
                 foreach (var b in buckets.EnumerateArray())
                 {
-                    string bucketId = GetString(b, "bucketId") ?? string.Empty;
+                    if (b.ValueKind != JsonValueKind.Object) continue;
+                    string bucketId = GetString(b, "bucketId") ?? GetString(b, "id") ?? string.Empty;
+                    Family family = FamilyFromBucketId(bucketId);
                     if (family == Family.Other)
                     {
-                        family = FamilyFromBucketId(bucketId);
+                        if (bucketId.StartsWith("gemini-", StringComparison.OrdinalIgnoreCase)) continue;
+                        family = groupFamily;
                     }
 
-                    var parsed = new QuotaWindow(ReadPercent(b), ReadReset(b), GetBool(b, "disabled"));
-                    switch (WindowOf(bucketId, GetString(b, "window")))
+                    Window window = WindowOf(bucketId, GetString(b, "window"));
+                    var parsed = new QuotaWindow(ReadPercent(b), ReadReset(b), GetBool(b, "disabled"), IsReported: true);
+                    if (window == Window.Unknown || (!parsed.IsKnown && !parsed.Disabled)) continue;
+
+                    if (family == Family.Gemini)
                     {
-                        case Window.Weekly: weekly = parsed; break;
-                        case Window.FiveHour: fiveHour = parsed; break;
+                        gemini = AddWindow(gemini, "Gemini", window, parsed);
                     }
-                }
-
-                if (family == Family.Gemini)
-                {
-                    gemini ??= new QuotaGroup("Gemini", weekly, fiveHour);
-                }
-                else if (family == Family.ThirdParty)
-                {
-                    thirdParty ??= new QuotaGroup("Claude/GPT", weekly, fiveHour);
+                    else if (family == Family.ThirdParty)
+                    {
+                        thirdParty = AddWindow(thirdParty, "Claude/GPT", window, parsed);
+                    }
                 }
             }
 
             return new SummaryGroups(gemini, thirdParty);
         }
+
+        private static QuotaGroup AddWindow(QuotaGroup? group, string label, Window window, QuotaWindow value)
+        {
+            group ??= new QuotaGroup(label, QuotaWindow.Unknown, QuotaWindow.Unknown);
+            return window == Window.Weekly ? group with { Weekly = value } : group with { FiveHour = value };
+        }
+
+        public static QuotaGroup? PreferSummary(QuotaGroup? preferred, QuotaGroup? fallback)
+        {
+            if (preferred == null || fallback == null) return preferred ?? fallback;
+            return preferred with
+            {
+                Weekly = preferred.Weekly.IsKnown || preferred.Weekly.Disabled ? preferred.Weekly : fallback.Weekly,
+                FiveHour = preferred.FiveHour.IsKnown || preferred.FiveHour.Disabled ? preferred.FiveHour : fallback.FiveHour
+            };
+        }
+
+        public static bool HasReportedWeekly(QuotaGroup? group) =>
+            group?.Weekly is { IsReported: true };
 
         public static ModelFloors ParsePerModel(JsonElement root)
         {
@@ -148,7 +201,15 @@ namespace app
                     if (weeklyOpen) weekly = new QuotaWindow(100, weekly.ResetLocal, false);
                     if (fiveHourOpen) fiveHour = new QuotaWindow(100, fiveHour.ResetLocal, false);
                 }
-                else if (f.ResetLocal is { } reset && reset - nowLocal <= FiveHourHorizon)
+                else if (f.ResetLocal is not { } reset || reset <= nowLocal)
+                {
+                    if (f.Percent > 0)
+                    {
+                        if (weeklyOpen) weekly = weekly with { Percent = f.Percent, IsLowerBound = true };
+                        if (fiveHourOpen) fiveHour = fiveHour with { Percent = f.Percent, IsLowerBound = true };
+                    }
+                }
+                else if (reset - nowLocal <= FiveHourHorizon)
                 {
                     if (fiveHourOpen) fiveHour = new QuotaWindow(f.Percent, reset, false);
                     // "at least 0%" says nothing, so only keep a meaningful floor.
@@ -214,14 +275,16 @@ namespace app
         private static Family FamilyFromGroupName(string? name)
         {
             if (string.IsNullOrEmpty(name)) return Family.Other;
-            if (name.Contains("Gemini", StringComparison.OrdinalIgnoreCase)) return Family.Gemini;
+            if (name.Equals("Gemini Models", StringComparison.OrdinalIgnoreCase) ||
+                name.Equals("Gemini", StringComparison.OrdinalIgnoreCase)) return Family.Gemini;
             if (name.Contains("Claude", StringComparison.OrdinalIgnoreCase) || name.Contains("GPT", StringComparison.OrdinalIgnoreCase)) return Family.ThirdParty;
             return Family.Other;
         }
 
         private static Family FamilyFromBucketId(string bucketId)
         {
-            if (bucketId.StartsWith("gemini-", StringComparison.OrdinalIgnoreCase)) return Family.Gemini;
+            if (bucketId.Equals("gemini-weekly", StringComparison.OrdinalIgnoreCase) ||
+                bucketId.Equals("gemini-5h", StringComparison.OrdinalIgnoreCase)) return Family.Gemini;
             if (bucketId.StartsWith("3p-", StringComparison.OrdinalIgnoreCase)) return Family.ThirdParty;
             return Family.Other;
         }
@@ -254,7 +317,8 @@ namespace app
 
         private static double ReadPercent(JsonElement bucket)
         {
-            if (bucket.TryGetProperty("remainingFraction", out var p) && p.ValueKind == JsonValueKind.Number)
+            if ((bucket.TryGetProperty("remainingFraction", out var p) ||
+                 bucket.TryGetProperty("remaining_fraction", out p)) && p.ValueKind == JsonValueKind.Number)
             {
                 return Math.Round(Math.Clamp(p.GetDouble() * 100, 0, 100), 1);
             }
@@ -263,15 +327,16 @@ namespace app
 
         private static DateTime? ReadReset(JsonElement bucket)
         {
-            string? s = GetString(bucket, "resetTime");
+            string? s = GetString(bucket, "resetTime") ?? GetString(bucket, "reset_time");
             return !string.IsNullOrEmpty(s) &&
-                   DateTimeOffset.TryParse(s, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var dto)
+                   DateTimeOffset.TryParse(s, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var dto) &&
+                   dto > DateTimeOffset.UnixEpoch
                 ? dto.ToLocalTime().DateTime
                 : null;
         }
 
         private static string? GetString(JsonElement e, string name) =>
-            e.TryGetProperty(name, out var p) && p.ValueKind == JsonValueKind.String ? p.GetString() : null;
+            e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var p) && p.ValueKind == JsonValueKind.String ? p.GetString() : null;
 
         private static bool GetBool(JsonElement e, string name) =>
             e.TryGetProperty(name, out var p) && p.ValueKind == JsonValueKind.True;

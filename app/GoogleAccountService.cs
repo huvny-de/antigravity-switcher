@@ -28,7 +28,7 @@ namespace app
         public const string ActiveCredentialTarget = "gemini:antigravity";
         public const string ProfileTargetPrefix = "gemini:antigravity_profile_";
         public const string CredentialUserName = "antigravity";
-        public const string DefaultEndpoint = "https://cloudcode-pa.googleapis.com";
+        public const string DefaultEndpoint = "https://daily-cloudcode-pa.googleapis.com";
         public const string DefaultUserAgent = "antigravity";
 
         private const string LoadCodeAssistBody =
@@ -397,7 +397,8 @@ namespace app
         {
             var summaryTask = PostAsync(accessToken, userAgent, $"{endpoint}/v1internal:retrieveUserQuotaSummary", "{}", QuotaParser.ParseSummary);
             var modelsTask = PostAsync(accessToken, userAgent, $"{endpoint}/v1internal:retrieveUserQuota", "{}", QuotaParser.ParsePerModel);
-            var planTask = PostAsync(accessToken, userAgent, $"{endpoint}/v1internal:loadCodeAssist", LoadCodeAssistBody, QuotaParser.ParsePlan);
+            var planTask = PostAsync(accessToken, userAgent, $"{endpoint}/v1internal:loadCodeAssist", LoadCodeAssistBody,
+                root => (Plan: QuotaParser.ParsePlan(root), Project: GetString(root, "cloudaicompanionProject")));
             await Task.WhenAll(summaryTask, modelsTask, planTask);
 
             var summary = summaryTask.Result;
@@ -415,6 +416,19 @@ namespace app
 
             var now = DateTime.Now;
             var groups = summary.Value;
+            if (!QuotaParser.HasReportedWeekly(groups?.Gemini) && !string.IsNullOrWhiteSpace(plan.Value.Project))
+            {
+                string body = JsonSerializer.Serialize(new { project = plan.Value.Project });
+                var projectSummary = await PostAsync(accessToken, userAgent, $"{endpoint}/v1internal:retrieveUserQuotaSummary",
+                    body, QuotaParser.ParseSummary);
+                if (projectSummary.Value is { } projectGroups)
+                {
+                    groups = new SummaryGroups(
+                        QuotaParser.PreferSummary(projectGroups.Gemini, groups?.Gemini),
+                        QuotaParser.PreferSummary(groups?.ThirdParty, projectGroups.ThirdParty));
+                }
+            }
+
             var floors = models.Value;
 
             var gemini = QuotaParser.Merge("Gemini", groups?.Gemini, floors?.Gemini, now);
@@ -424,7 +438,7 @@ namespace app
                 ? null
                 : QuotaParser.Merge("Claude/GPT", groups.ThirdParty, groups.ThirdParty == null ? floors?.ThirdParty : null, now);
 
-            return (new SnapshotResult(SnapshotStatus.Ok, new AccountSnapshot(gemini, thirdParty, plan.Value)), false);
+            return (new SnapshotResult(SnapshotStatus.Ok, new AccountSnapshot(gemini, thirdParty, plan.Value.Plan)), false);
         }
 
         private static async Task<(bool Ok, T? Value, HttpStatusCode? Status)> PostAsync<T>(
