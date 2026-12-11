@@ -22,3 +22,6 @@ Launch-Switcher.vbs
 AntigravitySwitcher.ps1
 # Root temporary icon
 /app.ico
+
+# Credential exports (contain refresh tokens)
+antigravity-*.json

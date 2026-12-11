@@ -1,107 +1,16 @@
-<Window x:Class="app.MainWindow"
+﻿<Window x:Class="app.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Antigravity Multi-Session Hub"
         Icon="app.ico"
-        Width="450" Height="640"
+        Width="450" Height="740"
         WindowStartupLocation="CenterScreen"
         AllowsTransparency="True"
         WindowStyle="None"
         Background="Transparent"
         ResizeMode="NoResize"
         Topmost="True"
-        FontFamily="Segoe UI, Segoe UI Variable">
-    <Window.Resources>
-        <!-- Modern Rounded Button Template -->
-        <Style x:Key="GlassButton" TargetType="Button">
-            <Setter Property="Background" Value="#222838"/>
-            <Setter Property="Foreground" Value="#F0F2F8"/>
-            <Setter Property="BorderBrush" Value="#3B4866"/>
-            <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="Cursor" Value="Hand"/>
-            <Setter Property="FontSize" Value="12"/>
-            <Setter Property="FontWeight" Value="SemiBold"/>
-            <Setter Property="Padding" Value="10,6"/>
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="Button">
-                        <Border x:Name="border"
-                                Background="{TemplateBinding Background}"
-                                BorderBrush="{TemplateBinding BorderBrush}"
-                                BorderThickness="{TemplateBinding BorderThickness}"
-                                CornerRadius="8">
-                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                        </Border>
-                        <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="border" Property="Background" Value="#323B52"/>
-                                <Setter TargetName="border" Property="BorderBrush" Value="#5B709E"/>
-                            </Trigger>
-                            <Trigger Property="IsPressed" Value="True">
-                                <Setter TargetName="border" Property="Background" Value="#1A1F2C"/>
-                            </Trigger>
-                        </ControlTemplate.Triggers>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
-
-        <!-- Primary Accent Button -->
-        <Style x:Key="AccentButton" TargetType="Button" BasedOn="{StaticResource GlassButton}">
-            <Setter Property="Background" Value="#1D4E89"/>
-            <Setter Property="BorderBrush" Value="#3B82F6"/>
-            <Setter Property="Foreground" Value="#FFFFFF"/>
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="Button">
-                        <Border x:Name="border"
-                                Background="{TemplateBinding Background}"
-                                BorderBrush="{TemplateBinding BorderBrush}"
-                                BorderThickness="{TemplateBinding BorderThickness}"
-                                CornerRadius="8">
-                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                        </Border>
-                        <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="border" Property="Background" Value="#2563EB"/>
-                                <Setter TargetName="border" Property="BorderBrush" Value="#60A5FA"/>
-                            </Trigger>
-                            <Trigger Property="IsPressed" Value="True">
-                                <Setter TargetName="border" Property="Background" Value="#173D6B"/>
-                            </Trigger>
-                        </ControlTemplate.Triggers>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
-
-        <!-- Window Control Button -->
-        <Style x:Key="WindowCtrlButton" TargetType="Button">
-            <Setter Property="Background" Value="Transparent"/>
-            <Setter Property="Foreground" Value="#8E9CB2"/>
-            <Setter Property="BorderThickness" Value="0"/>
-            <Setter Property="Cursor" Value="Hand"/>
-            <Setter Property="FontSize" Value="13"/>
-            <Setter Property="FontWeight" Value="Bold"/>
-            <Setter Property="Width" Value="30"/>
-            <Setter Property="Height" Value="28"/>
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="Button">
-                        <Border x:Name="bg" Background="{TemplateBinding Background}" CornerRadius="6">
-                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                        </Border>
-                        <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="bg" Property="Background" Value="#30FFFFFF"/>
-                                <Setter Property="Foreground" Value="#FFFFFF"/>
-                            </Trigger>
-                        </ControlTemplate.Triggers>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
-    </Window.Resources>
+        FontFamily="Segoe UI, Segoe UI Variable">
 
     <!-- Translucent Dark Acrylic Outer Container -->
     <Border Background="#F20F121C" CornerRadius="18" BorderBrush="#35FFFFFF" BorderThickness="1.2">
@@ -155,9 +64,14 @@
                     <StackPanel Grid.Column="1" VerticalAlignment="Center">
                         <StackPanel Orientation="Horizontal">
                             <TextBlock Text="PHIÊN ĐANG KẾT NỐI" FontSize="10" FontWeight="Bold" Foreground="#60A5FA" Margin="0,0,6,0"/>
-                            <Border Width="6" Height="6" CornerRadius="3" Background="#10B981" VerticalAlignment="Center"/>
+                            <Border x:Name="ActiveDot" Width="6" Height="6" CornerRadius="3" Background="#10B981" VerticalAlignment="Center"/>
                         </StackPanel>
-                        <TextBlock x:Name="TxtActiveEmail" Text="Đang đọc session..." FontSize="13" FontWeight="SemiBold" Foreground="#FFFFFF" TextTrimming="CharacterEllipsis" Margin="0,2,0,0"/>
+                        <StackPanel Orientation="Horizontal" Margin="0,2,0,0">
+                            <TextBlock x:Name="TxtActiveEmail" Text="Đang đọc session..." FontSize="13" FontWeight="SemiBold" Foreground="#FFFFFF" TextTrimming="CharacterEllipsis" MaxWidth="190" VerticalAlignment="Center"/>
+                            <Border x:Name="ActivePlanChip" Visibility="Collapsed" CornerRadius="5" BorderThickness="1" Padding="5,0,5,1" Margin="6,0,0,0" VerticalAlignment="Center">
+                                <TextBlock x:Name="TxtActivePlan" FontSize="9" FontWeight="Bold"/>
+                            </Border>
+                        </StackPanel>
                     </StackPanel>
 
                     <!-- Add to List Button -->
@@ -165,30 +79,66 @@
                 </Grid>
             </Border>
 
-            <!-- 3. Quotas Section -->
-            <Border Grid.Row="2" Background="#181D2B" CornerRadius="14" BorderBrush="#25FFFFFF" BorderThickness="1" Padding="12" Margin="0,0,0,12">
+            <!-- 3. Quotas Section (Gemini + Claude/GPT, like Antigravity's "View Usage") -->
+            <Border Grid.Row="2" Background="#181D2B" CornerRadius="14" BorderBrush="#25FFFFFF" BorderThickness="1" Padding="12,10,12,8" Margin="0,0,0,12">
                 <StackPanel>
                     <TextBlock Text="HẠN MỨC SESSION HIỆN TẠI" FontSize="10" FontWeight="Bold" Foreground="#94A3B8" Margin="0,0,0,8"/>
-
-                    <!-- Weekly Limit -->
-                    <Grid Margin="0,0,0,3">
-                        <TextBlock x:Name="TxtWeeklyTitle" Text="Gemini Weekly Limit" FontSize="11" Foreground="#CBD5E1"/>
-                        <TextBlock x:Name="TxtWeeklyPct" Text="--%" FontSize="11" FontWeight="Bold" Foreground="#38BDF8" HorizontalAlignment="Right"/>
+                    <TextBlock Text="GEMINI" FontSize="9.5" FontWeight="Bold" Foreground="#7DD3FC" Margin="0,0,0,4"/>
+                    <Grid Margin="0,0,0,8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="14"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0">
+                            <Grid Margin="0,0,0,3">
+                                <TextBlock Text="Weekly" FontSize="10.5" Foreground="#CBD5E1"/>
+                                <TextBlock x:Name="TxtGemWPct" Text="--" FontSize="10.5" FontWeight="Bold" Foreground="#64748B" HorizontalAlignment="Right"/>
+                            </Grid>
+                            <Border Height="6" CornerRadius="3" Background="#0F1420" ClipToBounds="True">
+                                <ProgressBar x:Name="PbGemW" Style="{StaticResource SlimBar}"/>
+                            </Border>
+                            <TextBlock x:Name="TxtGemWReset" Text="Reset: --" FontSize="9.5" Foreground="#64748B" HorizontalAlignment="Right" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
+                        </StackPanel>
+                        <StackPanel Grid.Column="2">
+                            <Grid Margin="0,0,0,3">
+                                <TextBlock Text="5 giờ" FontSize="10.5" Foreground="#CBD5E1"/>
+                                <TextBlock x:Name="TxtGem5Pct" Text="--" FontSize="10.5" FontWeight="Bold" Foreground="#64748B" HorizontalAlignment="Right"/>
+                            </Grid>
+                            <Border Height="6" CornerRadius="3" Background="#0F1420" ClipToBounds="True">
+                                <ProgressBar x:Name="PbGem5" Style="{StaticResource SlimBar}"/>
+                            </Border>
+                            <TextBlock x:Name="TxtGem5Reset" Text="Reset: --" FontSize="9.5" Foreground="#64748B" HorizontalAlignment="Right" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
+                        </StackPanel>
                     </Grid>
-                    <Border Height="7" CornerRadius="3.5" Background="#0F1420" Margin="0,0,0,2">
-                        <ProgressBar x:Name="PbWeekly" Height="7" Minimum="0" Maximum="100" Value="0" Background="Transparent" Foreground="#38BDF8" BorderThickness="0"/>
-                    </Border>
-                    <TextBlock x:Name="TxtWeeklyReset" Text="Reset: --" FontSize="10" Foreground="#64748B" HorizontalAlignment="Right" Margin="0,0,0,6"/>
-
-                    <!-- 5-Hour Limit -->
-                    <Grid Margin="0,0,0,3">
-                        <TextBlock x:Name="Txt5hTitle" Text="Rolling 5-Hour Limit" FontSize="11" Foreground="#CBD5E1"/>
-                        <TextBlock x:Name="Txt5hPct" Text="--%" FontSize="11" FontWeight="Bold" Foreground="#34D399" HorizontalAlignment="Right"/>
+                    <TextBlock Text="CLAUDE / GPT" FontSize="9.5" FontWeight="Bold" Foreground="#FDBA74" Margin="0,0,0,4"/>
+                    <Grid Margin="0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="14"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0">
+                            <Grid Margin="0,0,0,3">
+                                <TextBlock Text="Weekly" FontSize="10.5" Foreground="#CBD5E1"/>
+                                <TextBlock x:Name="TxtTpWPct" Text="--" FontSize="10.5" FontWeight="Bold" Foreground="#64748B" HorizontalAlignment="Right"/>
+                            </Grid>
+                            <Border Height="6" CornerRadius="3" Background="#0F1420" ClipToBounds="True">
+                                <ProgressBar x:Name="PbTpW" Style="{StaticResource SlimBar}"/>
+                            </Border>
+                            <TextBlock x:Name="TxtTpWReset" Text="Reset: --" FontSize="9.5" Foreground="#64748B" HorizontalAlignment="Right" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
+                        </StackPanel>
+                        <StackPanel Grid.Column="2">
+                            <Grid Margin="0,0,0,3">
+                                <TextBlock Text="5 giờ" FontSize="10.5" Foreground="#CBD5E1"/>
+                                <TextBlock x:Name="TxtTp5Pct" Text="--" FontSize="10.5" FontWeight="Bold" Foreground="#64748B" HorizontalAlignment="Right"/>
+                            </Grid>
+                            <Border Height="6" CornerRadius="3" Background="#0F1420" ClipToBounds="True">
+                                <ProgressBar x:Name="PbTp5" Style="{StaticResource SlimBar}"/>
+                            </Border>
+                            <TextBlock x:Name="TxtTp5Reset" Text="Reset: --" FontSize="9.5" Foreground="#64748B" HorizontalAlignment="Right" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
+                        </StackPanel>
                     </Grid>
-                    <Border Height="7" CornerRadius="3.5" Background="#0F1420" Margin="0,0,0,2">
-                        <ProgressBar x:Name="Pb5h" Height="7" Minimum="0" Maximum="100" Value="0" Background="Transparent" Foreground="#34D399" BorderThickness="0"/>
-                    </Border>
-                    <TextBlock x:Name="Txt5hReset" Text="Reset: --" FontSize="10" Foreground="#64748B" HorizontalAlignment="Right"/>
                 </StackPanel>
             </Border>
 
@@ -218,8 +168,11 @@
                         <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
 
-                    <TextBlock x:Name="TxtStatus" Text="Sẵn sàng" FontSize="11" Foreground="#94A3B8" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
-                    <Button Grid.Column="1" x:Name="BtnRefresh" Style="{StaticResource GlassButton}" Padding="8,4" FontSize="11" Content="⟳ Làm mới" Click="BtnRefresh_Click"/>
+                    <TextBlock x:Name="TxtStatus" Text="Sẵn sàng" FontSize="11" Foreground="#94A3B8" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal">
+                        <Button x:Name="BtnExportAll" Style="{StaticResource GlassButton}" Padding="8,4" FontSize="11" Margin="0,0,6,0" Content="⤓ Xuất JSON" ToolTip="Xuất credential JSON của tất cả tài khoản ra file" Click="BtnExportAll_Click"/>
+                        <Button x:Name="BtnRefresh" Style="{StaticResource GlassButton}" Padding="8,4" FontSize="11" Content="⟳ Làm mới" Click="BtnRefresh_Click"/>
+                    </StackPanel>
                 </Grid>
             </Border>
 

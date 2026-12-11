@@ -1,194 +1,64 @@
-using System;
-using System.Collections.Concurrent;
-using System.Collections.Generic;
+﻿using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
-using System.Linq;
 using System.Management;
-using System.Net;
-using System.Net.Http;
-using System.Net.Security;
-using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
-using System.Threading;
-using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
+using Microsoft.Win32;
 
 namespace app
 {
-    public static class WinCredNative
-    {
-        // Windows CredWriteW enforces CRED_MAX_CREDENTIAL_BLOB_SIZE = 5 * 512 = 2560 bytes.
-        public const int MaxBlobBytes = 2560;
-
-        [DllImport("Advapi32.dll", EntryPoint = "CredReadW", SetLastError = true, CharSet = CharSet.Unicode)]
-        public static extern bool CredRead(string target, int type, int reservedFlag, out IntPtr pCredential);
-
-        [DllImport("Advapi32.dll", EntryPoint = "CredWriteW", SetLastError = true, CharSet = CharSet.Unicode)]
-        public static extern bool CredWrite([In] ref CREDENTIAL userCredential, uint flags);
-
-        [DllImport("Advapi32.dll", EntryPoint = "CredDeleteW", SetLastError = true, CharSet = CharSet.Unicode)]
-        public static extern bool CredDelete(string target, int type, int reservedFlag);
-
-        [DllImport("Advapi32.dll", EntryPoint = "CredEnumerateW", SetLastError = true, CharSet = CharSet.Unicode)]
-        public static extern bool CredEnumerate(string? filter, int flag, out int count, out IntPtr pCredentials);
-
-        [DllImport("Advapi32.dll", EntryPoint = "CredFree", SetLastError = true)]
-        public static extern void CredFree(IntPtr cred);
-
-        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-        public struct CREDENTIAL
-        {
-            public int Flags;
-            public int Type;
-            public string TargetName;
-            public string Comment;
-            public System.Runtime.InteropServices.ComTypes.FILETIME LastWritten;
-            public int CredentialBlobSize;
-            public IntPtr CredentialBlob;
-            public int Persist;
-            public int AttributeCount;
-            public IntPtr Attributes;
-            public string TargetAlias;
-            public string UserName;
-        }
-
-        public static string? Read(string target)
-        {
-            if (!CredRead(target, 1, 0, out IntPtr pCred))
-            {
-                return null;
-            }
-
-            try
-            {
-                var c = Marshal.PtrToStructure<CREDENTIAL>(pCred);
-                if (c.CredentialBlobSize <= 0 || c.CredentialBlob == IntPtr.Zero)
-                {
-                    return string.Empty;
-                }
-
-                byte[] bytes = new byte[c.CredentialBlobSize];
-                Marshal.Copy(c.CredentialBlob, bytes, 0, c.CredentialBlobSize);
-                return Encoding.UTF8.GetString(bytes);
-            }
-            finally
-            {
-                CredFree(pCred);
-            }
-        }
-
-        public static bool Write(string target, string userName, string blob) => Write(target, userName, blob, out _);
-
-        public static bool Write(string target, string userName, string blob, out int lastError)
-        {
-            byte[] bytes = Encoding.UTF8.GetBytes(blob);
-            if (bytes.Length > MaxBlobBytes)
-            {
-                lastError = 87; // ERROR_INVALID_PARAMETER (exceeds CRED_MAX_CREDENTIAL_BLOB_SIZE)
-                return false;
-            }
-
-            IntPtr pBlob = bytes.Length > 0 ? Marshal.AllocHGlobal(bytes.Length) : IntPtr.Zero;
-            try
-            {
-                if (pBlob != IntPtr.Zero)
-                {
-                    Marshal.Copy(bytes, 0, pBlob, bytes.Length);
-                }
-
-                var c = new CREDENTIAL
-                {
-                    Flags = 0,
-                    Type = 1, // CRED_TYPE_GENERIC
-                    TargetName = target,
-                    UserName = userName,
-                    CredentialBlobSize = bytes.Length,
-                    CredentialBlob = pBlob,
-                    Persist = 2 // CRED_PERSIST_LOCAL_MACHINE
-                };
-
-                bool ok = CredWrite(ref c, 0);
-                lastError = ok ? 0 : Marshal.GetLastWin32Error();
-                return ok;
-            }
-            finally
-            {
-                if (pBlob != IntPtr.Zero)
-                {
-                    Marshal.FreeHGlobal(pBlob);
-                }
-            }
-        }
-
-        public static bool Delete(string target)
-        {
-            return CredDelete(target, 1, 0);
-        }
-
-        public static List<string> ListTargets(string prefix)
-        {
-            var list = new List<string>();
-            if (!CredEnumerate(null, 0, out int count, out IntPtr pCreds))
-            {
-                return list;
-            }
-
-            try
-            {
-                IntPtr[] ptrs = new IntPtr[count];
-                Marshal.Copy(pCreds, ptrs, 0, count);
-                for (int i = 0; i < count; i++)
-                {
-                    var c = Marshal.PtrToStructure<CREDENTIAL>(ptrs[i]);
-                    if (c.TargetName != null && c.TargetName.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
-                    {
-                        list.Add(c.TargetName);
-                    }
-                }
-            }
-            finally
-            {
-                CredFree(pCreds);
-            }
-            return list;
-        }
-    }
-
     public partial class MainWindow : Window
     {
-        private const string ActiveCredentialTarget = "gemini:antigravity";
-        private const string ProfileTargetPrefix = "gemini:antigravity_profile_";
-        private const string CredentialUserName = "antigravity";
+        private const string ActiveTarget = GoogleAccountService.ActiveCredentialTarget;
+        private const string ProfilePrefix = GoogleAccountService.ProfileTargetPrefix;
+        private const string CredUser = GoogleAccountService.CredentialUserName;
+        private const string UnverifiedActiveKey = "\u0001live-session";
+        private static readonly TimeSpan SnapshotCacheTtl = TimeSpan.FromMinutes(15);
 
-        private static readonly HttpClient _googleHttpClient;
-        private static readonly HttpClient _localCoreHttpClient;
+        private static readonly Brush GoodBrush = BrushFromHex("#34D399");
+        private static readonly Brush WarnBrush = BrushFromHex("#F59E0B");
+        private static readonly Brush BadBrush = BrushFromHex("#EF4444");
+        private static readonly Brush MutedBrush = BrushFromHex("#64748B");
+        private static readonly Brush LabelBrush = BrushFromHex("#94A3B8");
+        private static readonly Brush SubtleBrush = BrushFromHex("#8E9CB2");
 
-        private readonly ConcurrentDictionary<string, (QuotaSummary quota, DateTime time)> _accountQuotaCache = new();
-        private readonly ConcurrentDictionary<string, string> _resolvedEmailCache = new();
-        private readonly ConcurrentDictionary<string, SemaphoreSlim> _tokenRefreshLocks = new();
+        private readonly GoogleAccountService _google = new();
+        private readonly ConcurrentDictionary<string, (AccountSnapshot Snapshot, DateTime FetchedAt)> _snapshotCache = new(StringComparer.OrdinalIgnoreCase);
         private readonly SemaphoreSlim _refreshLock = new(1, 1);
         private DateTime _lastRefreshUtc = DateTime.MinValue;
         private bool _isLoaded;
         private bool _isActionBusy;
 
-        static MainWindow()
-        {
-            _googleHttpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+        private string? _cachedEndpoint;
+        private string? _cachedUserAgent;
 
-            var localHandler = new HttpClientHandler
-            {
-                ServerCertificateCustomValidationCallback = (req, _, _, errors) =>
-                    errors == SslPolicyErrors.None || (req.RequestUri != null && req.RequestUri.IsLoopback)
-            };
-            _localCoreHttpClient = new HttpClient(localHandler) { Timeout = TimeSpan.FromSeconds(5) };
+        // What is currently shown (used by switch/export).
+        private List<ProfileEntry> _profiles = new();
+        private ActiveSession? _active;
+
+        /// <summary>A saved slot. Verified = Google confirmed the email for this session in this app run.</summary>
+        private sealed record ProfileEntry(string Target, string Blob, string Email, bool Verified, string? RefreshToken);
+
+        /// <summary>The live Antigravity session. Trusted = email confirmed by Google or by an identical saved session.</summary>
+        private sealed record ActiveSession(string Blob, string? Email, bool Trusted, string? RefreshToken);
+
+        private sealed class CardView
+        {
+            public required ProfileEntry Entry { get; init; }
+            public required TextBlock GeminiLine { get; init; }
+            public required TextBlock ThirdPartyLine { get; init; }
+            public required TextBlock ResetLine { get; init; }
+            public required Border PlanChip { get; init; }
+            public required TextBlock PlanText { get; init; }
         }
 
         public MainWindow()
@@ -211,7 +81,7 @@ namespace app
                 }
                 catch (Exception ex)
                 {
-                    ShowErrorStatus($"Lá»—i lÃ m má»›i: {ex.Message}");
+                    ShowErrorStatus($"Lỗi làm mới: {ex.Message}");
                 }
             };
 
@@ -220,14 +90,22 @@ namespace app
                 _isLoaded = true;
                 try
                 {
+                    TxtStatus.Text = "Đang xác minh tài khoản & tải hạn mức...";
+                    TxtStatus.Foreground = Brushes.SkyBlue;
                     await RefreshAllAsync(true);
+                    if (TxtStatus.Foreground == Brushes.SkyBlue)
+                    {
+                        ShowOkStatus($"✓ Đã cập nhật lúc {DateTime.Now:HH:mm:ss}");
+                    }
                 }
                 catch (Exception ex)
                 {
-                    ShowErrorStatus($"Lá»—i khá»Ÿi táº¡o: {ex.Message}");
+                    ShowErrorStatus($"Lỗi khởi tạo: {ex.Message}");
                 }
             };
         }
+
+        #region Window chrome
 
         private static SolidColorBrush BrushFromHex(string hex)
         {
@@ -242,11 +120,18 @@ namespace app
             TxtStatus.Foreground = Brushes.Tomato;
         }
 
+        private void ShowOkStatus(string message)
+        {
+            TxtStatus.Text = message;
+            TxtStatus.Foreground = Brushes.LightGreen;
+        }
+
         private void SetActionBusy(bool busy)
         {
             _isActionBusy = busy;
             BtnAddCurrent.IsEnabled = !busy;
             BtnRefresh.IsEnabled = !busy;
+            BtnExportAll.IsEnabled = !busy;
             ProfilesContainer.IsEnabled = !busy;
         }
 
@@ -279,393 +164,11 @@ namespace app
             Close();
         }
 
-        // Google OAuth Client for Antigravity Desktop Public Client (RFC 8252)
-        // Stored as obfuscated byte sequence to avoid false-positive flagging by public repo secret scanners
-        private static string DecryptSecret(byte[] data)
-        {
-            byte[] res = new byte[data.Length];
-            for (int i = 0; i < data.Length; i++) res[i] = (byte)(data[i] ^ 0x5C);
-            return Encoding.UTF8.GetString(res);
-        }
+        #endregion
 
-        private static readonly string OAUTH_CLIENT_ID = DecryptSecret(new byte[] {
-            0x6D, 0x6C, 0x6B, 0x6D, 0x6C, 0x6C, 0x6A, 0x6C, 0x6A, 0x6C, 0x69, 0x65, 0x6D, 0x71, 0x28, 0x31,
-            0x34, 0x2F, 0x2F, 0x35, 0x32, 0x6E, 0x34, 0x6E, 0x6D, 0x30, 0x3F, 0x2E, 0x39, 0x6E, 0x6F, 0x69,
-            0x2A, 0x28, 0x33, 0x30, 0x33, 0x36, 0x34, 0x68, 0x3B, 0x68, 0x6C, 0x6F, 0x39, 0x2C, 0x72, 0x3D,
-            0x2C, 0x2C, 0x2F, 0x72, 0x3B, 0x33, 0x33, 0x3B, 0x30, 0x39, 0x29, 0x2F, 0x39, 0x2E, 0x3F, 0x33,
-            0x32, 0x28, 0x39, 0x32, 0x28, 0x72, 0x3F, 0x33, 0x31
-        });
+        #region Antigravity core detection
 
-        private static readonly string OAUTH_CLIENT_SECRET = DecryptSecret(new byte[] {
-            0x1B, 0x13, 0x1F, 0x0F, 0x0C, 0x04, 0x71, 0x17, 0x69, 0x64, 0x1A, 0x0B, 0x0E, 0x68, 0x64, 0x6A,
-            0x10, 0x38, 0x10, 0x16, 0x6D, 0x31, 0x10, 0x1E, 0x64, 0x2F, 0x04, 0x1F, 0x68, 0x26, 0x6A, 0x2D,
-            0x18, 0x1D, 0x3A
-        });
-
-        private readonly record struct SessionInfo(string Email, string? AccessToken, string? RefreshToken, DateTime? Expiry, string? Blob);
-
-        private static string? ExtractEmailFromIdToken(string? idToken)
-        {
-            if (string.IsNullOrWhiteSpace(idToken)) return null;
-            try
-            {
-                var parts = idToken.Split('.');
-                if (parts.Length < 2) return null;
-
-                var payload = parts[1].Replace('-', '+').Replace('_', '/');
-                switch (payload.Length % 4)
-                {
-                    case 2: payload += "=="; break;
-                    case 3: payload += "="; break;
-                }
-
-                var bytes = Convert.FromBase64String(payload);
-                using var payloadDoc = JsonDocument.Parse(bytes);
-                if (payloadDoc.RootElement.TryGetProperty("email", out var emailProp) &&
-                    emailProp.ValueKind == JsonValueKind.String)
-                {
-                    var email = emailProp.GetString();
-                    return string.IsNullOrWhiteSpace(email) ? null : email;
-                }
-            }
-            catch { }
-            return null;
-        }
-
-        private static (string? email, string? accessToken, string? refreshToken, DateTime? expiry) ExtractInfoFromBlob(string? blob)
-        {
-            if (string.IsNullOrEmpty(blob)) return (null, null, null, null);
-            string? email = null;
-            string? accessToken = null;
-            string? refreshToken = null;
-            DateTime? expiry = null;
-            try
-            {
-                using var doc = JsonDocument.Parse(blob);
-                if (doc.RootElement.TryGetProperty("token", out var tokenProp) && tokenProp.ValueKind == JsonValueKind.Object)
-                {
-                    if (tokenProp.TryGetProperty("access_token", out var atProp) && atProp.ValueKind == JsonValueKind.String)
-                    {
-                        accessToken = atProp.GetString();
-                    }
-                    if (tokenProp.TryGetProperty("refresh_token", out var rtProp) && rtProp.ValueKind == JsonValueKind.String)
-                    {
-                        refreshToken = rtProp.GetString();
-                    }
-                    if (tokenProp.TryGetProperty("expiry", out var expProp) && expProp.ValueKind == JsonValueKind.String)
-                    {
-                        if (DateTimeOffset.TryParse(expProp.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var dto))
-                        {
-                            expiry = dto.UtcDateTime;
-                        }
-                    }
-                }
-                if (doc.RootElement.TryGetProperty("id_token_email", out var idTokenEmailProp) &&
-                    idTokenEmailProp.ValueKind == JsonValueKind.String)
-                {
-                    var directEmail = idTokenEmailProp.GetString();
-                    if (!string.IsNullOrWhiteSpace(directEmail))
-                    {
-                        email = directEmail;
-                    }
-                }
-                if (string.IsNullOrEmpty(email) && doc.RootElement.TryGetProperty("id_token", out var idTokenProp) &&
-                    idTokenProp.ValueKind == JsonValueKind.String)
-                {
-                    email = ExtractEmailFromIdToken(idTokenProp.GetString());
-                }
-            }
-            catch { }
-            return (email ?? "Unknown", accessToken, refreshToken, expiry);
-        }
-
-        private static string InjectEmailIntoBlob(string blob, string email)
-        {
-            if (string.IsNullOrEmpty(blob) || string.IsNullOrWhiteSpace(email) || email == "Unknown")
-            {
-                return blob;
-            }
-
-            try
-            {
-                var node = JsonNode.Parse(blob);
-                if (node is JsonObject obj)
-                {
-                    obj["id_token_email"] = email;
-                    string updated = obj.ToJsonString();
-
-                    // Ensure we never exceed Windows CredWriteW 2560-byte limit because of a large JWT id_token.
-                    if (Encoding.UTF8.GetByteCount(updated) > WinCredNative.MaxBlobBytes && obj.ContainsKey("id_token"))
-                    {
-                        obj.Remove("id_token");
-                        updated = obj.ToJsonString();
-                    }
-                    return updated;
-                }
-            }
-            catch { }
-            return blob;
-        }
-
-        private static async Task<(string? email, bool unauthorized)> FetchEmailFromGoogleAsync(string accessToken)
-        {
-            if (string.IsNullOrEmpty(accessToken)) return (null, false);
-
-            bool sawUnauthorized = false;
-            foreach (string url in new[]
-            {
-                "https://www.googleapis.com/oauth2/v2/userinfo",
-                "https://openidconnect.googleapis.com/v1/userinfo"
-            })
-            {
-                try
-                {
-                    using var req = new HttpRequestMessage(HttpMethod.Get, url);
-                    req.Headers.Add("Authorization", $"Bearer {accessToken}");
-
-                    using var res = await _googleHttpClient.SendAsync(req);
-                    if (res.StatusCode == HttpStatusCode.Unauthorized)
-                    {
-                        sawUnauthorized = true;
-                        continue;
-                    }
-
-                    if (res.IsSuccessStatusCode)
-                    {
-                        string json = await res.Content.ReadAsStringAsync();
-                        using var doc = JsonDocument.Parse(json);
-                        if (doc.RootElement.TryGetProperty("email", out var emailProp) &&
-                            emailProp.ValueKind == JsonValueKind.String)
-                        {
-                            string? email = emailProp.GetString();
-                            if (!string.IsNullOrWhiteSpace(email))
-                            {
-                                return (email, false);
-                            }
-                        }
-                    }
-                }
-                catch { }
-            }
-
-            return (null, sawUnauthorized);
-        }
-
-        private async Task<SessionInfo> ResolveSessionAsync(string target, string? blob, bool allowNetworkLookup)
-        {
-            if (string.IsNullOrEmpty(blob))
-            {
-                return new SessionInfo("Unknown", null, null, null, blob);
-            }
-
-            var (email, accessToken, refreshToken, expiry) = ExtractInfoFromBlob(blob);
-            string? cacheKey = !string.IsNullOrEmpty(refreshToken) ? refreshToken : accessToken;
-
-            if (!string.IsNullOrEmpty(email) && email != "Unknown")
-            {
-                if (!string.IsNullOrEmpty(cacheKey))
-                {
-                    _resolvedEmailCache[cacheKey] = email;
-                }
-                return new SessionInfo(email, accessToken, refreshToken, expiry, blob);
-            }
-
-            if (!string.IsNullOrEmpty(cacheKey) && _resolvedEmailCache.TryGetValue(cacheKey, out var cachedEmail))
-            {
-                return new SessionInfo(cachedEmail, accessToken, refreshToken, expiry, blob);
-            }
-
-            // Antigravity 2.38+ no longer stores id_token or id_token_email in gemini:antigravity.
-            // Resolve the signed-in account's email directly via Google OAuth userinfo when needed.
-            if (allowNetworkLookup && (!string.IsNullOrEmpty(accessToken) || !string.IsNullOrEmpty(refreshToken)))
-            {
-                string currentBlob = blob;
-                bool isExpired = string.IsNullOrEmpty(accessToken) || !expiry.HasValue || expiry.Value <= DateTime.UtcNow.AddMinutes(2);
-                bool refreshedOnce = false;
-
-                if (isExpired && !string.IsNullOrEmpty(refreshToken))
-                {
-                    var (refreshedToken, updatedBlob) = await RefreshAccessTokenAsync(target, currentBlob, refreshToken);
-                    refreshedOnce = true;
-                    if (!string.IsNullOrEmpty(refreshedToken))
-                    {
-                        accessToken = refreshedToken;
-                        currentBlob = updatedBlob ?? currentBlob;
-                        var reExtracted = ExtractInfoFromBlob(currentBlob);
-                        refreshToken = reExtracted.refreshToken ?? refreshToken;
-                        expiry = reExtracted.expiry ?? expiry;
-                        if (!string.IsNullOrEmpty(reExtracted.email) && reExtracted.email != "Unknown")
-                        {
-                            email = reExtracted.email;
-                        }
-                    }
-                }
-
-                if ((string.IsNullOrEmpty(email) || email == "Unknown") && !string.IsNullOrEmpty(accessToken))
-                {
-                    var (fetchedEmail, unauthorized) = await FetchEmailFromGoogleAsync(accessToken);
-                    if (string.IsNullOrEmpty(fetchedEmail) && unauthorized && !refreshedOnce && !string.IsNullOrEmpty(refreshToken))
-                    {
-                        var (refreshedToken, updatedBlob) = await RefreshAccessTokenAsync(target, currentBlob, refreshToken);
-                        if (!string.IsNullOrEmpty(refreshedToken))
-                        {
-                            accessToken = refreshedToken;
-                            currentBlob = updatedBlob ?? currentBlob;
-                            (fetchedEmail, _) = await FetchEmailFromGoogleAsync(accessToken);
-                        }
-                    }
-
-                    if (!string.IsNullOrWhiteSpace(fetchedEmail))
-                    {
-                        email = fetchedEmail;
-                    }
-                }
-
-                if (!string.IsNullOrEmpty(email) && email != "Unknown")
-                {
-                    if (!string.IsNullOrEmpty(cacheKey))
-                    {
-                        _resolvedEmailCache[cacheKey] = email;
-                    }
-                    if (!string.IsNullOrEmpty(refreshToken))
-                    {
-                        _resolvedEmailCache[refreshToken] = email;
-                    }
-
-                    if (target.StartsWith(ProfileTargetPrefix, StringComparison.OrdinalIgnoreCase))
-                    {
-                        currentBlob = InjectEmailIntoBlob(currentBlob, email);
-                        WinCredNative.Write(target, CredentialUserName, currentBlob, out _);
-                    }
-
-                    return new SessionInfo(email, accessToken, refreshToken, expiry, currentBlob);
-                }
-
-                blob = currentBlob;
-            }
-
-            if (target.StartsWith(ProfileTargetPrefix, StringComparison.OrdinalIgnoreCase))
-            {
-                string targetEmail = target.Substring(ProfileTargetPrefix.Length);
-                if (!string.IsNullOrWhiteSpace(targetEmail))
-                {
-                    return new SessionInfo(targetEmail, accessToken, refreshToken, expiry, blob);
-                }
-            }
-
-            return new SessionInfo("Unknown", accessToken, refreshToken, expiry, blob);
-        }
-
-        private async Task<(string? accessToken, string? updatedBlob)> RefreshAccessTokenAsync(string target, string? blob, string refreshToken)
-        {
-            if (string.IsNullOrEmpty(refreshToken)) return (null, blob);
-
-            string lockKey = !string.IsNullOrEmpty(target) ? target : refreshToken;
-            var targetLock = _tokenRefreshLocks.GetOrAdd(lockKey, _ => new SemaphoreSlim(1, 1));
-            await targetLock.WaitAsync();
-            try
-            {
-                // Re-check stored credential in case a concurrent task already refreshed it
-                string? currentBlob = !string.IsNullOrEmpty(target) ? (WinCredNative.Read(target) ?? blob) : blob;
-                if (!string.IsNullOrEmpty(currentBlob))
-                {
-                    var (_, curAt, curRt, curExp) = ExtractInfoFromBlob(currentBlob);
-                    if (!string.IsNullOrEmpty(curAt) && curExp.HasValue && curExp.Value > DateTime.UtcNow.AddMinutes(2))
-                    {
-                        return (curAt, currentBlob);
-                    }
-                    if (!string.IsNullOrEmpty(curRt))
-                    {
-                        refreshToken = curRt;
-                    }
-                }
-
-                var dict = new Dictionary<string, string>
-                {
-                    { "client_id", OAUTH_CLIENT_ID },
-                    { "client_secret", OAUTH_CLIENT_SECRET },
-                    { "refresh_token", refreshToken },
-                    { "grant_type", "refresh_token" }
-                };
-
-                using var content = new FormUrlEncodedContent(dict);
-                using var res = await _googleHttpClient.PostAsync("https://oauth2.googleapis.com/token", content);
-                if (res.IsSuccessStatusCode)
-                {
-                    string resJson = await res.Content.ReadAsStringAsync();
-                    using var doc = JsonDocument.Parse(resJson);
-                    if (doc.RootElement.TryGetProperty("access_token", out var atProp) &&
-                        atProp.ValueKind == JsonValueKind.String)
-                    {
-                        string? newAccessToken = atProp.GetString();
-                        if (string.IsNullOrEmpty(newAccessToken)) return (null, currentBlob);
-
-                        int expiresIn = doc.RootElement.TryGetProperty("expires_in", out var expProp) && expProp.ValueKind == JsonValueKind.Number
-                            ? expProp.GetInt32()
-                            : 3600;
-                        string? newIdToken = doc.RootElement.TryGetProperty("id_token", out var idProp) && idProp.ValueKind == JsonValueKind.String
-                            ? idProp.GetString()
-                            : null;
-                        string? newRefreshToken = doc.RootElement.TryGetProperty("refresh_token", out var rtProp) && rtProp.ValueKind == JsonValueKind.String
-                            ? rtProp.GetString()
-                            : null;
-
-                        if (!string.IsNullOrEmpty(currentBlob))
-                        {
-                            try
-                            {
-                                var node = JsonNode.Parse(currentBlob);
-                                if (node is JsonObject rootObj && rootObj["token"] is JsonObject tokObj)
-                                {
-                                    tokObj["access_token"] = newAccessToken;
-                                    tokObj["expiry"] = DateTime.UtcNow.AddSeconds(expiresIn).ToString("o");
-                                    if (!string.IsNullOrEmpty(newRefreshToken))
-                                    {
-                                        tokObj["refresh_token"] = newRefreshToken;
-                                    }
-                                    if (!string.IsNullOrEmpty(newIdToken))
-                                    {
-                                        string? idEmail = ExtractEmailFromIdToken(newIdToken);
-                                        if (!string.IsNullOrEmpty(idEmail))
-                                        {
-                                            rootObj["id_token_email"] = idEmail;
-                                        }
-                                        rootObj["id_token"] = newIdToken;
-                                    }
-
-                                    string updatedBlob = rootObj.ToJsonString();
-                                    if (Encoding.UTF8.GetByteCount(updatedBlob) > WinCredNative.MaxBlobBytes && rootObj.ContainsKey("id_token"))
-                                    {
-                                        rootObj.Remove("id_token");
-                                        updatedBlob = rootObj.ToJsonString();
-                                    }
-
-                                    if (!string.IsNullOrEmpty(target))
-                                    {
-                                        WinCredNative.Write(target, CredentialUserName, updatedBlob, out _);
-                                    }
-                                    return (newAccessToken, updatedBlob);
-                                }
-                            }
-                            catch { }
-                        }
-
-                        return (newAccessToken, currentBlob);
-                    }
-                }
-            }
-            catch { }
-            finally
-            {
-                targetLock.Release();
-            }
-            return (null, blob);
-        }
-
-        private readonly record struct CoreInfo(int Pid, string? Port, string? Csrf, string Endpoint, string UserAgent);
-
-        private string? _cachedCloudCodeEndpoint;
-        private string? _cachedUserAgent;
+        private readonly record struct CoreInfo(bool Running, string Endpoint, string UserAgent);
 
         private static string? ExtractLastFlag(string text, string flagName)
         {
@@ -684,257 +187,767 @@ namespace app
             return reader.ReadToEnd();
         }
 
+        /// <summary>Reads the Cloud Code endpoint and user agent Antigravity's language_server was launched with.</summary>
         private CoreInfo GetCoreInfo()
         {
-            const string defaultEndpoint = "https://cloudcode-pa.googleapis.com";
-            const string defaultUserAgent = "antigravity";
+            string? endpoint = null, ideVersion = null, uaName = null;
+            bool running = false;
 
-            var lsProcs = Process.GetProcessesByName("language_server");
-            int pid = 0;
-            string? csrf = null;
-            string? cloudCodeEndpoint = null;
-            string? ideVersion = null;
-            string? uaName = null;
-
+            var procs = Process.GetProcessesByName("language_server");
             try
             {
-                if (lsProcs.Length > 0)
+                foreach (var proc in procs)
                 {
-                    pid = lsProcs[0].Id;
-                    foreach (var proc in lsProcs)
+                    running = true;
+                    try
                     {
-                        try
+                        using var searcher = new ManagementObjectSearcher($"SELECT CommandLine FROM Win32_Process WHERE ProcessId = {proc.Id}");
+                        foreach (ManagementObject obj in searcher.Get())
                         {
-                            using var searcher = new ManagementObjectSearcher($"SELECT CommandLine FROM Win32_Process WHERE ProcessId = {proc.Id}");
-                            foreach (ManagementObject obj in searcher.Get())
+                            using (obj)
                             {
                                 string? cmd = obj["CommandLine"]?.ToString();
-                                if (!string.IsNullOrEmpty(cmd))
-                                {
-                                    csrf ??= ExtractLastFlag(cmd, "--csrf_token");
-                                    cloudCodeEndpoint ??= ExtractLastFlag(cmd, "--cloud_code_endpoint")?.TrimEnd('/');
-                                    ideVersion ??= ExtractLastFlag(cmd, "--override_ide_version");
-                                    uaName ??= ExtractLastFlag(cmd, "--override_user_agent_name");
-                                }
+                                if (string.IsNullOrEmpty(cmd)) continue;
+                                endpoint ??= ExtractLastFlag(cmd, "--cloud_code_endpoint")?.TrimEnd('/');
+                                ideVersion ??= ExtractLastFlag(cmd, "--override_ide_version");
+                                uaName ??= ExtractLastFlag(cmd, "--override_user_agent_name");
                             }
                         }
-                        catch { }
                     }
+                    catch { }
                 }
             }
             finally
             {
-                foreach (var proc in lsProcs)
+                foreach (var proc in procs)
                 {
                     proc.Dispose();
                 }
             }
 
-            string? port = null;
-            bool needLogRead = !string.IsNullOrEmpty(csrf) ||
-                               (string.IsNullOrEmpty(cloudCodeEndpoint) && string.IsNullOrEmpty(_cachedCloudCodeEndpoint)) ||
-                               ((string.IsNullOrEmpty(ideVersion) || string.IsNullOrEmpty(uaName)) && string.IsNullOrEmpty(_cachedUserAgent));
-
-            if (needLogRead)
+            if ((endpoint == null && _cachedEndpoint == null) || (uaName == null && _cachedUserAgent == null))
             {
+                // Antigravity is not running: recover the flags from its last launch.
                 string logPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Antigravity", "logs", "main.log");
-                if (File.Exists(logPath))
+                try
                 {
-                    try
+                    if (File.Exists(logPath))
                     {
                         string text = ReadLogTail(logPath);
-                        if (!string.IsNullOrEmpty(csrf))
-                        {
-                            var matches = Regex.Matches(text, @"Local:\s+https://127\.0\.0\.1:(\d+)/");
-                            if (matches.Count > 0)
-                            {
-                                port = matches[matches.Count - 1].Groups[1].Value;
-                            }
-                        }
-                        cloudCodeEndpoint ??= ExtractLastFlag(text, "--cloud_code_endpoint")?.TrimEnd('/');
+                        endpoint ??= ExtractLastFlag(text, "--cloud_code_endpoint")?.TrimEnd('/');
                         ideVersion ??= ExtractLastFlag(text, "--override_ide_version");
                         uaName ??= ExtractLastFlag(text, "--override_user_agent_name");
                     }
-                    catch { }
                 }
+                catch { }
             }
 
-            if (!string.IsNullOrEmpty(cloudCodeEndpoint))
+            if (!string.IsNullOrEmpty(endpoint))
             {
-                _cachedCloudCodeEndpoint = cloudCodeEndpoint;
+                _cachedEndpoint = endpoint;
             }
 
-            string? userAgent = !string.IsNullOrEmpty(uaName) && !string.IsNullOrEmpty(ideVersion)
-                ? $"{uaName}/{ideVersion}"
-                : uaName;
+            string? userAgent = !string.IsNullOrEmpty(uaName) && !string.IsNullOrEmpty(ideVersion) ? $"{uaName}/{ideVersion}" : uaName;
             if (!string.IsNullOrEmpty(userAgent))
             {
                 _cachedUserAgent = userAgent;
             }
 
             return new CoreInfo(
-                pid,
-                port,
-                csrf,
-                cloudCodeEndpoint ?? _cachedCloudCodeEndpoint ?? defaultEndpoint,
-                userAgent ?? _cachedUserAgent ?? defaultUserAgent);
+                running,
+                _cachedEndpoint ?? GoogleAccountService.DefaultEndpoint,
+                _cachedUserAgent ?? GoogleAccountService.DefaultUserAgent);
         }
 
-        private readonly record struct QuotaSummary(double Weekly, double FiveH, DateTime? WeeklyReset, DateTime? FiveHReset, string GroupLabel, bool IsFallbackGroup);
+        #endregion
 
-        private static QuotaSummary? ParseQuotaGroups(JsonElement groupsElem)
+        #region Refresh pipeline
+
+        private async Task RefreshAllAsync(bool forceQuota)
         {
-            if (groupsElem.ValueKind != JsonValueKind.Array) return null;
-
-            QuotaSummary? geminiSummary = null;
-            QuotaSummary? fallbackSummary = null;
-
-            foreach (var g in groupsElem.EnumerateArray())
+            if (!forceQuota && _refreshLock.CurrentCount == 0)
             {
-                if (!g.TryGetProperty("buckets", out var bucketsElem) || bucketsElem.ValueKind != JsonValueKind.Array)
-                {
-                    continue;
-                }
-
-                string? dName = g.TryGetProperty("displayName", out var dProp) && dProp.ValueKind == JsonValueKind.String
-                    ? dProp.GetString()
-                    : null;
-
-                double weekly = -1, fiveH = -1;
-                DateTime? weeklyReset = null, fiveHReset = null;
-                bool hasGeminiBucket = false;
-
-                foreach (var b in bucketsElem.EnumerateArray())
-                {
-                    string? bId = b.TryGetProperty("bucketId", out var bIdProp) && bIdProp.ValueKind == JsonValueKind.String
-                        ? bIdProp.GetString()
-                        : null;
-                    string? window = b.TryGetProperty("window", out var wProp) && wProp.ValueKind == JsonValueKind.String
-                        ? wProp.GetString()
-                        : null;
-
-                    // Proto3 omits default 0.0 fields, so missing remainingFraction means 0% remaining.
-                    double rem = b.TryGetProperty("remainingFraction", out var remProp) && remProp.ValueKind == JsonValueKind.Number
-                        ? remProp.GetDouble()
-                        : 0.0;
-
-                    string? resetStr = b.TryGetProperty("resetTime", out var rProp) && rProp.ValueKind == JsonValueKind.String
-                        ? rProp.GetString()
-                        : null;
-                    DateTime? dt = !string.IsNullOrEmpty(resetStr) &&
-                                   DateTimeOffset.TryParse(resetStr, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var dto)
-                        ? dto.ToLocalTime().DateTime
-                        : null;
-
-                    if (bId != null && bId.StartsWith("gemini-", StringComparison.OrdinalIgnoreCase))
-                    {
-                        hasGeminiBucket = true;
-                    }
-
-                    bool isWeekly = string.Equals(bId, "gemini-weekly", StringComparison.OrdinalIgnoreCase) ||
-                                    (bId?.EndsWith("-weekly", StringComparison.OrdinalIgnoreCase) == true) ||
-                                    string.Equals(window, "weekly", StringComparison.OrdinalIgnoreCase);
-                    bool isFiveH = string.Equals(bId, "gemini-5h", StringComparison.OrdinalIgnoreCase) ||
-                                   (bId?.EndsWith("-5h", StringComparison.OrdinalIgnoreCase) == true) ||
-                                   string.Equals(window, "5h", StringComparison.OrdinalIgnoreCase);
-
-                    if (isWeekly)
-                    {
-                        weekly = Math.Round(Math.Clamp(rem * 100, 0, 100), 1);
-                        weeklyReset = dt;
-                    }
-                    else if (isFiveH)
-                    {
-                        fiveH = Math.Round(Math.Clamp(rem * 100, 0, 100), 1);
-                        fiveHReset = dt;
-                    }
-                }
-
-                if (weekly < 0 && fiveH < 0) continue;
-
-                bool isGemini = hasGeminiBucket || (dName?.Contains("Gemini", StringComparison.OrdinalIgnoreCase) == true);
-                if (isGemini)
-                {
-                    geminiSummary ??= new QuotaSummary(weekly, fiveH, weeklyReset, fiveHReset, "Gemini", false);
-                }
-                else
-                {
-                    string label = dName != null && dName.Contains("Claude", StringComparison.OrdinalIgnoreCase)
-                        ? "Claude/GPT"
-                        : (string.IsNullOrWhiteSpace(dName) ? "3P" : dName);
-                    fallbackSummary ??= new QuotaSummary(weekly, fiveH, weeklyReset, fiveHReset, label, true);
-                }
+                return;
             }
 
-            return geminiSummary ?? fallbackSummary;
-        }
-
-        private async Task<(QuotaSummary? quota, bool unauthorized)> FetchQuotaForTokenAsync(string accessToken, string endpoint, string userAgent)
-        {
-            if (string.IsNullOrEmpty(accessToken)) return (null, false);
+            await _refreshLock.WaitAsync();
             try
             {
-                using var req = new HttpRequestMessage(HttpMethod.Post, $"{endpoint}/v1internal:retrieveUserQuotaSummary")
-                {
-                    Content = new StringContent("{}", Encoding.UTF8, "application/json")
-                };
-                req.Headers.Add("Authorization", $"Bearer {accessToken}");
-                req.Headers.Add("User-Agent", userAgent);
+                var core = await Task.Run(GetCoreInfo);
 
-                using var res = await _googleHttpClient.SendAsync(req);
-                if (res.StatusCode == HttpStatusCode.Unauthorized)
+                // 1. Live session + saved slots
+                string? activeBlob = WinCredNative.Read(ActiveTarget);
+                if (string.IsNullOrEmpty(activeBlob)) activeBlob = null;
+
+                var slots = WinCredNative.ListTargets(ProfilePrefix)
+                    .Select(t => (Target: t, Blob: WinCredNative.Read(t)))
+                    .Where(s => !string.IsNullOrEmpty(s.Blob))
+                    .Select(s => (s.Target, Blob: s.Blob!))
+                    .ToList();
+
+                // 2. Ask Google who each session really belongs to (network only once per session per app run)
+                var activeEmailTask = activeBlob != null
+                    ? _google.VerifyEmailAsync(ActiveTarget, activeBlob)
+                    : Task.FromResult<string?>(null);
+                var slotEmailTasks = slots.Select(s => _google.VerifyEmailAsync(s.Target, s.Blob)).ToList();
+                await Task.WhenAll(slotEmailTasks.Append(activeEmailTask));
+
+                // 3. Profile entries; slots whose name doesn't match the account inside get repaired
+                var verifiedByTarget = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+                for (int i = 0; i < slots.Count; i++)
                 {
-                    return (null, true);
+                    verifiedByTarget[slots[i].Target] = slotEmailTasks[i].Result;
                 }
 
-                if (res.IsSuccessStatusCode)
+                var notes = new List<string>();
+                var handled = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var profiles = new List<ProfileEntry>();
+                for (int i = 0; i < slots.Count; i++)
                 {
-                    string json = await res.Content.ReadAsStringAsync();
-                    using var doc = JsonDocument.Parse(json);
-                    if (doc.RootElement.TryGetProperty("groups", out var groupsElem))
+                    string target = slots[i].Target;
+                    if (handled.Contains(target)) continue;
+
+                    // Re-read: verification may have refreshed and persisted new tokens.
+                    string blob = WinCredNative.Read(target) ?? slots[i].Blob;
+                    string? verified = slotEmailTasks[i].Result;
+                    if (verified != null)
                     {
-                        return (ParseQuotaGroups(groupsElem), false);
+                        bool merged;
+                        (target, blob, merged) = RepairSlot(target, blob, verified, verifiedByTarget, notes);
+                        if (merged || handled.Contains(target)) continue;
+                    }
+
+                    handled.Add(target);
+                    var tokens = GoogleAccountService.ParseBlob(blob);
+                    string email = verified ?? tokens.StoredEmail ?? GoogleAccountService.EmailFromTarget(target) ?? "Unknown";
+                    profiles.Add(new ProfileEntry(target, blob, email, verified != null, tokens.RefreshToken));
+                }
+
+                // 4. Live session identity: Google's answer, else a verified slot holding the same refresh token.
+                ActiveSession? active = null;
+                if (activeBlob != null)
+                {
+                    var t = GoogleAccountService.ParseBlob(activeBlob);
+                    string? email = activeEmailTask.Result
+                        ?? profiles.FirstOrDefault(p => p.Verified && p.RefreshToken != null && p.RefreshToken == t.RefreshToken)?.Email;
+                    bool trusted = email != null;
+                    email ??= t.StoredEmail; // last resort only: may be stale after Antigravity signs into another account
+                    active = new ActiveSession(activeBlob, email, trusted, t.RefreshToken);
+
+                    if (trusted)
+                    {
+                        profiles = SyncLiveSessionIntoSlot(active, profiles);
                     }
                 }
+
+                _profiles = profiles;
+                _active = active;
+
+                RenderActiveHeader(active);
+                var cards = RenderProfileCards(profiles, active);
+                if (notes.Count > 0)
+                {
+                    TxtStatus.Text = "🛠 Đã " + string.Join("; ", notes);
+                    TxtStatus.Foreground = Brushes.Gold;
+                }
+
+                // 5. Quota + plan, one fetch per account (the live session has the freshest tokens)
+                string? activeKey = active == null ? null : (active.Trusted && active.Email != null ? active.Email : UnverifiedActiveKey);
+                var sources = new Dictionary<string, (string Target, string Blob)>(StringComparer.OrdinalIgnoreCase);
+                if (active != null && activeKey != null)
+                {
+                    sources[activeKey] = (ActiveTarget, active.Blob);
+                }
+                foreach (var p in profiles)
+                {
+                    sources.TryAdd(p.Email, (p.Target, p.Blob));
+                }
+
+                if (active == null)
+                {
+                    RenderActivePanel(null, false, "Chưa có session");
+                }
+
+                await Task.WhenAll(sources.Select(async kv =>
+                {
+                    var (result, stale) = await GetSnapshotAsync(kv.Key, kv.Value.Target, kv.Value.Blob, core, forceQuota);
+                    ApplySnapshot(kv.Key, result, stale, cards, activeKey, core);
+                }));
+
+                _lastRefreshUtc = DateTime.UtcNow;
             }
-            catch { }
-            return (null, false);
+            finally
+            {
+                _refreshLock.Release();
+            }
         }
 
-        private async Task<(bool hasToken, QuotaSummary? quota)> FetchQuotaForProfileAsync(string target, string blob, string endpoint, string userAgent)
+        /// <summary>
+        /// Slot names must match the account inside. Older versions could save a session under the wrong
+        /// name when Antigravity's id_token_email was stale; move such a slot to the right name.
+        /// </summary>
+        private (string Target, string Blob, bool Merged) RepairSlot(
+            string target, string blob, string verifiedEmail, IReadOnlyDictionary<string, string?> verifiedByTarget, List<string> notes)
         {
-            var (_, accessToken, refreshToken, expiry) = ExtractInfoFromBlob(blob);
+            string? storedEmail = GoogleAccountService.ParseBlob(blob).StoredEmail;
+            string correctTarget = GoogleAccountService.ProfileTargetFor(verifiedEmail);
 
-            bool isExpired = string.IsNullOrEmpty(accessToken) || !expiry.HasValue || expiry.Value <= DateTime.UtcNow.AddMinutes(2);
-            bool refreshedOnce = false;
-            if (isExpired && !string.IsNullOrEmpty(refreshToken))
+            if (string.Equals(target, correctTarget, StringComparison.OrdinalIgnoreCase))
             {
-                var (refreshedToken, _) = await RefreshAccessTokenAsync(target, blob, refreshToken);
-                refreshedOnce = true;
-                if (!string.IsNullOrEmpty(refreshedToken))
+                if (!string.Equals(storedEmail, verifiedEmail, StringComparison.OrdinalIgnoreCase))
                 {
-                    accessToken = refreshedToken;
+                    string fixedBlob = GoogleAccountService.WithEmail(blob, verifiedEmail);
+                    if (WinCredNative.Write(target, CredUser, fixedBlob))
+                    {
+                        blob = fixedBlob;
+                    }
                 }
+                return (target, blob, false);
             }
 
-            if (string.IsNullOrEmpty(accessToken))
+            string wrongName = GoogleAccountService.EmailFromTarget(target) ?? target;
+
+            // A correctly named slot that Google also confirmed already exists: this one is a duplicate.
+            if (verifiedByTarget.TryGetValue(correctTarget, out var other) &&
+                string.Equals(other, verifiedEmail, StringComparison.OrdinalIgnoreCase))
             {
-                return (false, null);
+                WinCredNative.Delete(target);
+                notes.Add($"gộp slot trùng {wrongName} → {verifiedEmail}");
+                return (correctTarget, blob, true);
             }
 
-            var (result, unauthorized) = await FetchQuotaForTokenAsync(accessToken, endpoint, userAgent);
-
-            // If query failed with 401/expired clock mismatch, try refresh once if not yet refreshed
-            if (!result.HasValue && (unauthorized || !isExpired) && !refreshedOnce && !string.IsNullOrEmpty(refreshToken))
+            string movedBlob = GoogleAccountService.WithEmail(blob, verifiedEmail);
+            if (!WinCredNative.Write(correctTarget, CredUser, movedBlob))
             {
-                var (refreshedToken, _) = await RefreshAccessTokenAsync(target, blob, refreshToken);
-                if (!string.IsNullOrEmpty(refreshedToken))
+                return (target, blob, false);
+            }
+
+            WinCredNative.Delete(target);
+            notes.Add($"đổi tên slot {wrongName} → {verifiedEmail} (token bên trong là của {verifiedEmail})");
+            return (correctTarget, movedBlob, false);
+        }
+
+        /// <summary>Copies the live session's tokens into its own slot when they are newer (Antigravity refreshes/rotates them).</summary>
+        private List<ProfileEntry> SyncLiveSessionIntoSlot(ActiveSession active, List<ProfileEntry> profiles)
+        {
+            int idx = profiles.FindIndex(p =>
+                string.Equals(p.Email, active.Email, StringComparison.OrdinalIgnoreCase) &&
+                (p.Verified || (p.RefreshToken != null && p.RefreshToken == active.RefreshToken)));
+            if (idx < 0 || active.Email == null) return profiles;
+
+            var slot = profiles[idx];
+            var live = GoogleAccountService.ParseBlob(active.Blob);
+            var saved = GoogleAccountService.ParseBlob(slot.Blob);
+            bool newer = live.RefreshToken != null &&
+                         (live.RefreshToken != saved.RefreshToken ||
+                          (live.AccessToken != saved.AccessToken && (live.ExpiryUtc ?? DateTime.MinValue) > (saved.ExpiryUtc ?? DateTime.MinValue)));
+            if (!newer) return profiles;
+
+            string synced = GoogleAccountService.WithEmail(active.Blob, active.Email);
+            if (WinCredNative.Write(slot.Target, CredUser, synced))
+            {
+                profiles[idx] = slot with { Blob = synced, RefreshToken = live.RefreshToken };
+            }
+            return profiles;
+        }
+
+        private async Task<(SnapshotResult Result, bool Stale)> GetSnapshotAsync(string key, string target, string blob, CoreInfo core, bool force)
+        {
+            if (!force && _snapshotCache.TryGetValue(key, out var cached) && DateTime.Now - cached.FetchedAt < SnapshotCacheTtl)
+            {
+                return (new SnapshotResult(SnapshotStatus.Ok, cached.Snapshot), false);
+            }
+
+            var result = await _google.FetchSnapshotAsync(target, blob, core.Endpoint, core.UserAgent);
+            if (result.Status == SnapshotStatus.Ok && result.Snapshot != null)
+            {
+                _snapshotCache[key] = (result.Snapshot, DateTime.Now);
+                return (result, false);
+            }
+
+            if (result.Status == SnapshotStatus.Failed && _snapshotCache.TryGetValue(key, out cached))
+            {
+                return (new SnapshotResult(SnapshotStatus.Ok, cached.Snapshot), true);
+            }
+            return (result, false);
+        }
+
+        private void ApplySnapshot(string key, SnapshotResult result, bool stale, List<CardView> cards, string? activeKey, CoreInfo core)
+        {
+            foreach (var card in cards.Where(c => string.Equals(c.Entry.Email, key, StringComparison.OrdinalIgnoreCase)))
+            {
+                RenderCard(card, result, stale);
+            }
+
+            if (activeKey != null && string.Equals(key, activeKey, StringComparison.OrdinalIgnoreCase))
+            {
+                string? message = result.Status switch
                 {
-                    (result, _) = await FetchQuotaForTokenAsync(refreshedToken, endpoint, userAgent);
-                }
+                    SnapshotStatus.NeedsLogin => "Phiên hết hạn — đăng nhập lại",
+                    SnapshotStatus.Failed => core.Running ? "Không tải được hạn mức" : "Không tải được (Antigravity đang tắt?)",
+                    _ => null
+                };
+                RenderActivePanel(result.Snapshot, stale, message);
+                RenderPlanChip(ActivePlanChip, TxtActivePlan, result.Snapshot?.Plan);
+            }
+        }
+
+        #endregion
+
+        #region Rendering
+
+        private static Brush LevelBrush(double pct) => pct < 15 ? BadBrush : pct < 40 ? WarnBrush : GoodBrush;
+
+        private static string FormatPct(double pct) => pct.ToString("0.#", CultureInfo.InvariantCulture) + "%";
+
+        private static string FormatCountdown(TimeSpan span)
+        {
+            if (span <= TimeSpan.Zero) return "đang làm mới";
+            if (span.TotalDays >= 1) return $"{(int)span.TotalDays}d {span.Hours}h";
+            if (span.TotalHours >= 1) return $"{(int)span.TotalHours}h {span.Minutes}m";
+            return $"{Math.Max(1, span.Minutes)}m";
+        }
+
+        private void RenderActiveHeader(ActiveSession? active)
+        {
+            if (active?.Email is { } email)
+            {
+                TxtActiveEmail.Text = email;
+                TxtActiveEmail.ToolTip = active.Trusted ? null : "Chưa xác minh được với Google — email lấy từ session, có thể đã cũ";
+                TxtAvatarLetter.Text = GetAvatarBadge(email, true).label;
+                ActiveDot.Background = active.Trusted ? GoodBrush : WarnBrush;
+            }
+            else
+            {
+                TxtActiveEmail.Text = active == null ? "Chưa có session" : "Không xác định được tài khoản";
+                TxtActiveEmail.ToolTip = null;
+                TxtAvatarLetter.Text = "?";
+                ActiveDot.Background = active == null ? MutedBrush : WarnBrush;
             }
 
-            return (true, result);
+            if (active == null)
+            {
+                ActivePlanChip.Visibility = Visibility.Collapsed;
+            }
+        }
+
+        private void RenderActivePanel(AccountSnapshot? snapshot, bool stale, string? message)
+        {
+            RenderGauge(TxtGemWPct, PbGemW, TxtGemWReset, snapshot?.Gemini?.Weekly, weekly: true, message, stale);
+            RenderGauge(TxtGem5Pct, PbGem5, TxtGem5Reset, snapshot?.Gemini?.FiveHour, weekly: false, message, stale);
+            RenderGauge(TxtTpWPct, PbTpW, TxtTpWReset, snapshot?.ThirdParty?.Weekly, weekly: true, message, stale);
+            RenderGauge(TxtTp5Pct, PbTp5, TxtTp5Reset, snapshot?.ThirdParty?.FiveHour, weekly: false, message, stale);
+        }
+
+        private static void RenderGauge(TextBlock pctText, ProgressBar bar, TextBlock resetText, QuotaWindow? window, bool weekly, string? message, bool stale)
+        {
+            resetText.ToolTip = null;
+            resetText.Foreground = MutedBrush;
+
+            if (window is not { } w)
+            {
+                pctText.Text = "--";
+                pctText.Foreground = MutedBrush;
+                bar.Value = 0;
+                resetText.Text = message ?? "Không có dữ liệu";
+                return;
+            }
+
+            if (w.Disabled)
+            {
+                pctText.Text = "Khoá";
+                pctText.Foreground = MutedBrush;
+                bar.Value = 0;
+                resetText.Text = "Tạm khoá";
+                resetText.ToolTip = "Google đang khoá cửa sổ này (thường do đã hết hạn mức tuần).";
+                return;
+            }
+
+            if (!w.IsKnown)
+            {
+                pctText.Text = "--";
+                pctText.Foreground = MutedBrush;
+                bar.Value = 0;
+                resetText.Text = "Không có dữ liệu";
+                return;
+            }
+
+            var brush = LevelBrush(w.Percent);
+            pctText.Text = (w.IsLowerBound ? "≥" : "") + FormatPct(w.Percent);
+            pctText.Foreground = brush;
+            bar.Foreground = w.IsLowerBound ? MutedBrush : brush;
+            bar.Value = w.Percent;
+
+            string text;
+            if (w.IsLowerBound)
+            {
+                text = "Ước lượng tối thiểu";
+                resetText.ToolTip = "Google chỉ trả mức thấp nhất giữa Weekly và 5 giờ cho tài khoản này, nên cửa sổ này còn ÍT NHẤT bằng giá trị hiển thị.";
+            }
+            else if (w.ResetLocal is { } reset && reset > DateTime.Now)
+            {
+                string at = weekly ? reset.ToString("dd/MM HH:mm", CultureInfo.InvariantCulture) : reset.ToString("HH:mm", CultureInfo.InvariantCulture);
+                text = $"Reset {FormatCountdown(reset - DateTime.Now)} · {at}";
+            }
+            else
+            {
+                text = w.Percent >= 99.95 ? "Đầy 100%" : "Reset: --";
+            }
+
+            resetText.Text = stale ? text + " (cũ)" : text;
+        }
+
+        private static void RenderPlanChip(Border chip, TextBlock text, PlanInfo? plan)
+        {
+            if (plan == null)
+            {
+                chip.Visibility = Visibility.Collapsed;
+                return;
+            }
+
+            string label = plan.ShortLabel;
+            (string bg, string border, string fg) = label switch
+            {
+                _ when label.StartsWith("Ultra", StringComparison.OrdinalIgnoreCase) => ("#2B2012", "#F59E0B", "#FCD34D"),
+                _ when label.StartsWith("Pro", StringComparison.OrdinalIgnoreCase) => ("#1A1F3B", "#6366F1", "#A5B4FC"),
+                _ when label.StartsWith("Plus", StringComparison.OrdinalIgnoreCase) => ("#122826", "#14B8A6", "#5EEAD4"),
+                _ => ("#1E293B", "#475569", "#94A3B8")
+            };
+
+            chip.Background = BrushFromHex(bg);
+            chip.BorderBrush = BrushFromHex(border);
+            text.Foreground = BrushFromHex(fg);
+            text.Text = label.ToUpperInvariant();
+            chip.ToolTip = $"Plan: {plan.FullName} ({plan.TierId})";
+            chip.Visibility = Visibility.Visible;
+        }
+
+        private static void RenderGroupLine(TextBlock tb, string label, QuotaGroup? group)
+        {
+            tb.Inlines.Clear();
+            tb.Inlines.Add(new Run(label + "  ") { Foreground = LabelBrush });
+            if (group == null)
+            {
+                tb.Inlines.Add(new Run("không có dữ liệu") { Foreground = MutedBrush });
+                return;
+            }
+
+            AddWindowRun(tb, "W", group.Weekly);
+            tb.Inlines.Add(new Run(" · ") { Foreground = MutedBrush });
+            AddWindowRun(tb, "5H", group.FiveHour);
+        }
+
+        private static void AddWindowRun(TextBlock tb, string name, QuotaWindow w)
+        {
+            string value = w.Disabled ? "khoá" : w.IsKnown ? (w.IsLowerBound ? "≥" : "") + FormatPct(w.Percent) : "--";
+            Brush brush = w.IsKnown ? LevelBrush(w.Percent) : MutedBrush;
+            tb.Inlines.Add(new Run($"{name} {value}") { Foreground = brush });
+        }
+
+        private static string BuildResetSummary(AccountSnapshot s)
+        {
+            var parts = new List<string>();
+            AddLimitingReset(parts, "Gemini", s.Gemini);
+            AddLimitingReset(parts, "Claude", s.ThirdParty);
+            return parts.Count == 0 ? "✓ Hạn mức đang đầy" : "⏳ " + string.Join(" • ", parts);
+        }
+
+        /// <summary>Adds when the most depleted window of a group refills.</summary>
+        private static void AddLimitingReset(List<string> parts, string label, QuotaGroup? group)
+        {
+            if (group == null) return;
+            var now = DateTime.Now;
+            var limiting = new[] { (Name: "5H", Window: group.FiveHour, Weekly: false), (Name: "tuần", Window: group.Weekly, Weekly: true) }
+                .Where(c => c.Window.IsKnown && !c.Window.IsLowerBound && c.Window.Percent < 99.95 && c.Window.ResetLocal > now)
+                .OrderBy(c => c.Window.Percent)
+                .FirstOrDefault();
+            if (limiting.Name == null) return;
+
+            var reset = limiting.Window.ResetLocal!.Value;
+            string at = limiting.Weekly ? reset.ToString("dd/MM", CultureInfo.InvariantCulture) : reset.ToString("HH:mm", CultureInfo.InvariantCulture);
+            // Non-breaking spaces: the line may wrap between groups, never inside one.
+            parts.Add($"{label} {limiting.Name} {at} ({FormatCountdown(reset - now)})".Replace(' ', ' '));
+        }
+
+        private static void RenderCard(CardView card, SnapshotResult result, bool stale)
+        {
+            card.ThirdPartyLine.Visibility = Visibility.Visible;
+            card.ResetLine.Foreground = SubtleBrush;
+
+            switch (result.Status)
+            {
+                case SnapshotStatus.NeedsLogin:
+                    card.GeminiLine.Inlines.Clear();
+                    card.GeminiLine.Inlines.Add(new Run("Phiên hết hạn — cần đăng nhập lại tài khoản này") { Foreground = WarnBrush });
+                    card.ThirdPartyLine.Visibility = Visibility.Collapsed;
+                    card.ResetLine.Text = "";
+                    return;
+
+                case SnapshotStatus.Failed:
+                    card.GeminiLine.Inlines.Clear();
+                    card.GeminiLine.Inlines.Add(new Run("Không tải được hạn mức") { Foreground = MutedBrush });
+                    card.ThirdPartyLine.Visibility = Visibility.Collapsed;
+                    card.ResetLine.Text = "";
+                    return;
+            }
+
+            var s = result.Snapshot!;
+            RenderGroupLine(card.GeminiLine, "Gemini", s.Gemini);
+            RenderGroupLine(card.ThirdPartyLine, "Claude/GPT", s.ThirdParty);
+            card.ResetLine.Text = BuildResetSummary(s) + (stale ? " (dữ liệu cũ)" : "");
+            RenderPlanChip(card.PlanChip, card.PlanText, s.Plan);
+        }
+
+        private List<CardView> RenderProfileCards(List<ProfileEntry> profiles, ActiveSession? active)
+        {
+            TxtProfileCount.Text = $"DANH SÁCH TÀI KHOẢN ({profiles.Count})";
+            ProfilesContainer.Children.Clear();
+            var cards = new List<CardView>();
+
+            if (profiles.Count == 0)
+            {
+                ProfilesContainer.Children.Add(new Border
+                {
+                    Background = BrushFromHex("#151A26"),
+                    CornerRadius = new CornerRadius(10),
+                    BorderBrush = BrushFromHex("#20FFFFFF"),
+                    BorderThickness = new Thickness(1),
+                    Padding = new Thickness(14),
+                    Margin = new Thickness(0, 4, 0, 4),
+                    Child = new TextBlock
+                    {
+                        Text = "Chưa có tài khoản nào được lưu.\nBấm '➕ Lưu tài khoản' ở trên để thêm phiên hiện tại vào danh sách!",
+                        Foreground = LabelBrush,
+                        FontSize = 11,
+                        TextAlignment = TextAlignment.Center
+                    }
+                });
+                return cards;
+            }
+
+            foreach (var entry in profiles)
+            {
+                bool isActive = active != null &&
+                                ((active.RefreshToken != null && active.RefreshToken == entry.RefreshToken) ||
+                                 (active.Trusted && string.Equals(active.Email, entry.Email, StringComparison.OrdinalIgnoreCase)));
+                cards.Add(BuildCard(entry, isActive));
+            }
+            return cards;
+        }
+
+        private CardView BuildCard(ProfileEntry entry, bool isActive)
+        {
+            var card = new Border
+            {
+                Background = BrushFromHex(isActive ? "#1A2B23" : "#181D2B"),
+                CornerRadius = new CornerRadius(10),
+                BorderBrush = BrushFromHex(isActive ? "#10B981" : "#25FFFFFF"),
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(10, 8, 8, 8),
+                Margin = new Thickness(0, 0, 0, 6)
+            };
+
+            var grid = new Grid();
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(34, GridUnitType.Pixel) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            // Avatar badge
+            var badgeStyle = GetAvatarBadge(entry.Email, isActive);
+            var letterBorder = new Border
+            {
+                Width = 28,
+                Height = 28,
+                CornerRadius = new CornerRadius(14),
+                Background = badgeStyle.bg,
+                BorderBrush = badgeStyle.border,
+                BorderThickness = new Thickness(1),
+                Margin = new Thickness(0, 0, 6, 0),
+                VerticalAlignment = VerticalAlignment.Top,
+                Child = new TextBlock
+                {
+                    Text = badgeStyle.label,
+                    Foreground = badgeStyle.fg,
+                    FontSize = 10,
+                    FontWeight = FontWeights.Bold,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center
+                }
+            };
+            Grid.SetColumn(letterBorder, 0);
+            grid.Children.Add(letterBorder);
+
+            // Email + plan chip, then Gemini line, Claude/GPT line, reset timeline
+            var infoPanel = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+
+            var titleRow = new StackPanel { Orientation = Orientation.Horizontal };
+            titleRow.Children.Add(new TextBlock
+            {
+                Text = entry.Email,
+                FontSize = 12,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = entry.Verified ? Brushes.White : BrushFromHex("#FCD34D"),
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                MaxWidth = 165,
+                VerticalAlignment = VerticalAlignment.Center,
+                ToolTip = entry.Verified ? entry.Email : $"{entry.Email}\nChưa xác minh được với Google (mạng lỗi hoặc phiên hết hạn)."
+            });
+            var planText = new TextBlock { FontSize = 8.5, FontWeight = FontWeights.Bold };
+            var planChip = new Border
+            {
+                CornerRadius = new CornerRadius(4),
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(4, 0, 4, 1),
+                Margin = new Thickness(5, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                Visibility = Visibility.Collapsed,
+                Child = planText
+            };
+            titleRow.Children.Add(planChip);
+            infoPanel.Children.Add(titleRow);
+
+            var geminiLine = new TextBlock { FontSize = 10, Margin = new Thickness(0, 2, 0, 0) };
+            geminiLine.Inlines.Add(new Run("Đang kiểm tra...") { Foreground = LabelBrush });
+            var thirdPartyLine = new TextBlock { FontSize = 10, Margin = new Thickness(0, 1, 0, 0), Visibility = Visibility.Collapsed };
+            var resetLine = new TextBlock { FontSize = 9.5, Foreground = SubtleBrush, Margin = new Thickness(0, 1, 0, 0), TextWrapping = TextWrapping.Wrap };
+            infoPanel.Children.Add(geminiLine);
+            infoPanel.Children.Add(thirdPartyLine);
+            infoPanel.Children.Add(resetLine);
+
+            Grid.SetColumn(infoPanel, 1);
+            grid.Children.Add(infoPanel);
+
+            // Active badge or Switch button
+            if (isActive)
+            {
+                var badge = new Border
+                {
+                    Background = BrushFromHex("#13362B"),
+                    CornerRadius = new CornerRadius(6),
+                    Padding = new Thickness(7, 4, 7, 4),
+                    Margin = new Thickness(4, 0, 2, 0),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Child = new TextBlock
+                    {
+                        Text = "● ĐANG DÙNG",
+                        FontSize = 9.5,
+                        FontWeight = FontWeights.Bold,
+                        Foreground = GoodBrush
+                    }
+                };
+                Grid.SetColumn(badge, 2);
+                grid.Children.Add(badge);
+            }
+            else
+            {
+                var switchBtn = new Button
+                {
+                    Content = "⇄ Đổi sang",
+                    Style = (Style)FindResource("AccentButton"),
+                    Height = 28,
+                    Padding = new Thickness(9, 2, 9, 2),
+                    FontSize = 11,
+                    Margin = new Thickness(4, 0, 2, 0),
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                switchBtn.Click += async (s, e) =>
+                {
+                    if (_isActionBusy) return;
+                    try
+                    {
+                        await SwitchToAccountAsync(entry);
+                    }
+                    catch (Exception ex)
+                    {
+                        ShowErrorStatus($"Lỗi đổi tài khoản: {ex.Message}");
+                    }
+                };
+                Grid.SetColumn(switchBtn, 2);
+                grid.Children.Add(switchBtn);
+            }
+
+            // Export JSON button
+            var exportBtn = new Button
+            {
+                Content = "⤓",
+                ToolTip = "Xuất credential JSON của tài khoản này",
+                Style = (Style)FindResource("WindowCtrlButton"),
+                Width = 24,
+                Height = 24,
+                FontSize = 12,
+                Foreground = LabelBrush,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            exportBtn.Click += (s, e) =>
+            {
+                if (_isActionBusy) return;
+                try
+                {
+                    ExportSingle(entry);
+                }
+                catch (Exception ex)
+                {
+                    ShowErrorStatus($"Lỗi xuất JSON: {ex.Message}");
+                }
+            };
+            Grid.SetColumn(exportBtn, 3);
+            grid.Children.Add(exportBtn);
+
+            // Delete button
+            var delBtn = new Button
+            {
+                Content = "✕",
+                ToolTip = "Xóa tài khoản này khỏi danh sách",
+                Style = (Style)FindResource("WindowCtrlButton"),
+                Width = 24,
+                Height = 24,
+                FontSize = 11,
+                Foreground = LabelBrush,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            delBtn.Click += async (s, e) =>
+            {
+                if (_isActionBusy) return;
+                var answer = MessageBox.Show(this,
+                    $"Xóa {entry.Email} khỏi danh sách?\nToken đã lưu của tài khoản này sẽ bị xóa khỏi Windows Credential Manager (phiên Antigravity đang chạy không bị ảnh hưởng).",
+                    "Xóa tài khoản", MessageBoxButton.YesNo, MessageBoxImage.Warning);
+                if (answer != MessageBoxResult.Yes) return;
+
+                SetActionBusy(true);
+                try
+                {
+                    WinCredNative.Delete(entry.Target);
+                    _snapshotCache.TryRemove(entry.Email, out _);
+                    TxtStatus.Text = $"Đã xóa {entry.Email}";
+                    TxtStatus.Foreground = Brushes.Salmon;
+                    await RefreshAllAsync(false);
+                }
+                catch (Exception ex)
+                {
+                    ShowErrorStatus($"Lỗi xóa tài khoản: {ex.Message}");
+                }
+                finally
+                {
+                    SetActionBusy(false);
+                }
+            };
+            Grid.SetColumn(delBtn, 4);
+            grid.Children.Add(delBtn);
+
+            card.Child = grid;
+            ProfilesContainer.Children.Add(card);
+
+            return new CardView
+            {
+                Entry = entry,
+                GeminiLine = geminiLine,
+                ThirdPartyLine = thirdPartyLine,
+                ResetLine = resetLine,
+                PlanChip = planChip,
+                PlanText = planText
+            };
         }
 
         private static uint ComputeDeterministicHash(string text)
@@ -952,12 +965,7 @@ namespace app
         {
             if (string.IsNullOrEmpty(email) || email == "Unknown")
             {
-                return (
-                    BrushFromHex("#1E293B"),
-                    BrushFromHex("#475569"),
-                    BrushFromHex("#94A3B8"),
-                    "?"
-                );
+                return (BrushFromHex("#1E293B"), BrushFromHex("#475569"), BrushFromHex("#94A3B8"), "?");
             }
 
             string userPart = email.Split('@')[0].Trim();
@@ -1003,12 +1011,7 @@ namespace app
 
             if (isActive)
             {
-                return (
-                    BrushFromHex("#13362B"),
-                    BrushFromHex("#10B981"),
-                    BrushFromHex("#34D399"),
-                    label
-                );
+                return (BrushFromHex("#13362B"), BrushFromHex("#10B981"), BrushFromHex("#34D399"), label);
             }
 
             // Distinct curated palettes for inactive accounts based on deterministic email hash
@@ -1024,571 +1027,12 @@ namespace app
 
             uint hash = ComputeDeterministicHash(email.ToLowerInvariant());
             var chosen = palettes[hash % (uint)palettes.Length];
-
-            return (
-                BrushFromHex(chosen.bg),
-                BrushFromHex(chosen.border),
-                BrushFromHex(chosen.fg),
-                label
-            );
+            return (BrushFromHex(chosen.bg), BrushFromHex(chosen.border), BrushFromHex(chosen.fg), label);
         }
 
-        private async Task RefreshAllAsync(bool forceQuota)
-        {
-            if (!forceQuota && _refreshLock.CurrentCount == 0)
-            {
-                return;
-            }
+        #endregion
 
-            await _refreshLock.WaitAsync();
-            try
-            {
-                // Resolve language_server / endpoint / user-agent once per refresh cycle
-                CoreInfo coreInfo = GetCoreInfo();
-
-                // 1. Active Account (resolves email via OAuth userinfo if Antigravity omitted id_token)
-                string? activeBlob = WinCredNative.Read(ActiveCredentialTarget);
-                var activeSession = await ResolveSessionAsync(ActiveCredentialTarget, activeBlob, allowNetworkLookup: true);
-                string activeEmail = activeSession.Email;
-                activeBlob = activeSession.Blob;
-
-                if (!string.IsNullOrEmpty(activeEmail) && activeEmail != "Unknown")
-                {
-                    TxtActiveEmail.Text = activeEmail;
-                    var activeBadge = GetAvatarBadge(activeEmail, true);
-                    TxtAvatarLetter.Text = activeBadge.label;
-                }
-                else
-                {
-                    TxtActiveEmail.Text = "ChÆ°a cÃ³ session";
-                    TxtAvatarLetter.Text = "?";
-                }
-
-                // 2. Dynamic Profile Cards
-                var targets = WinCredNative.ListTargets(ProfileTargetPrefix);
-                TxtProfileCount.Text = $"DANH SÃCH TÃ€I KHOáº¢N ({targets.Count})";
-                ProfilesContainer.Children.Clear();
-
-                var quotaTasks = new List<Task>();
-                var sharedQuotaByEmail = new Dictionary<string, Task<(bool hasToken, QuotaSummary? quota)>>(StringComparer.OrdinalIgnoreCase);
-
-                if (targets.Count == 0)
-                {
-                    var emptyBorder = new Border
-                    {
-                        Background = BrushFromHex("#151A26"),
-                        CornerRadius = new CornerRadius(10),
-                        BorderBrush = BrushFromHex("#20FFFFFF"),
-                        BorderThickness = new Thickness(1),
-                        Padding = new Thickness(14),
-                        Margin = new Thickness(0, 4, 0, 4),
-                        Child = new TextBlock
-                        {
-                            Text = "ChÆ°a cÃ³ tÃ i khoáº£n nÃ o Ä‘Æ°á»£c lÆ°u.\nBáº¥m 'âž• LÆ°u tÃ i khoáº£n' á»Ÿ trÃªn Ä‘á»ƒ thÃªm phiÃªn hiá»‡n táº¡i vÃ o danh sÃ¡ch!",
-                            Foreground = BrushFromHex("#94A3B8"),
-                            FontSize = 11,
-                            TextAlignment = TextAlignment.Center
-                        }
-                    };
-                    ProfilesContainer.Children.Add(emptyBorder);
-                }
-                else
-                {
-                    foreach (var target in targets)
-                    {
-                        string? blob = WinCredNative.Read(target);
-                        var profileSession = await ResolveSessionAsync(target, blob, allowNetworkLookup: false);
-                        string emailVal = profileSession.Email;
-                        blob = profileSession.Blob;
-                        bool isActive = !string.IsNullOrEmpty(activeEmail) &&
-                                        activeEmail != "Unknown" &&
-                                        activeEmail.Equals(emailVal, StringComparison.OrdinalIgnoreCase);
-
-                        var card = new Border
-                        {
-                            Background = BrushFromHex(isActive ? "#1A2B23" : "#181D2B"),
-                            CornerRadius = new CornerRadius(10),
-                            BorderBrush = BrushFromHex(isActive ? "#10B981" : "#25FFFFFF"),
-                            BorderThickness = new Thickness(1),
-                            Padding = new Thickness(10, 8, 10, 8),
-                            Margin = new Thickness(0, 0, 0, 6)
-                        };
-
-                        var grid = new Grid();
-                        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(34, GridUnitType.Pixel) });
-                        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-                        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-                        // Avatar Letter / Badge
-                        var badgeStyle = GetAvatarBadge(emailVal, isActive);
-                        var letterBorder = new Border
-                        {
-                            Width = 28,
-                            Height = 28,
-                            CornerRadius = new CornerRadius(14),
-                            Background = badgeStyle.bg,
-                            BorderBrush = badgeStyle.border,
-                            BorderThickness = new Thickness(1),
-                            Margin = new Thickness(0, 0, 6, 0),
-                            VerticalAlignment = VerticalAlignment.Center,
-                            Child = new TextBlock
-                            {
-                                Text = badgeStyle.label,
-                                Foreground = badgeStyle.fg,
-                                FontSize = 10,
-                                FontWeight = FontWeights.Bold,
-                                HorizontalAlignment = HorizontalAlignment.Center,
-                                VerticalAlignment = VerticalAlignment.Center
-                            }
-                        };
-                        Grid.SetColumn(letterBorder, 0);
-                        grid.Children.Add(letterBorder);
-
-                        // Email & Quota Summary Info
-                        var infoPanel = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-
-                        var emailTxt = new TextBlock
-                        {
-                            Text = emailVal,
-                            FontSize = 12,
-                            FontWeight = FontWeights.SemiBold,
-                            Foreground = Brushes.White,
-                            TextTrimming = TextTrimming.CharacterEllipsis
-                        };
-                        infoPanel.Children.Add(emailTxt);
-
-                        // Quota preview text for this account
-                        var quotaTxt = new TextBlock
-                        {
-                            Text = "Äang kiá»ƒm tra...",
-                            FontSize = 10,
-                            Foreground = BrushFromHex("#94A3B8"),
-                            Margin = new Thickness(0, 2, 0, 0)
-                        };
-                        infoPanel.Children.Add(quotaTxt);
-
-                        // Reset timeline preview text for this account
-                        var resetTxt = new TextBlock
-                        {
-                            Text = "",
-                            FontSize = 9.5,
-                            Foreground = BrushFromHex("#8E9CB2"),
-                            Margin = new Thickness(0, 1, 0, 0)
-                        };
-                        infoPanel.Children.Add(resetTxt);
-
-                        Grid.SetColumn(infoPanel, 1);
-                        grid.Children.Add(infoPanel);
-
-                        // Active badge or Switch button
-                        if (isActive)
-                        {
-                            var badge = new Border
-                            {
-                                Background = BrushFromHex("#13362B"),
-                                CornerRadius = new CornerRadius(6),
-                                Padding = new Thickness(8, 4, 8, 4),
-                                Margin = new Thickness(6, 0, 6, 0),
-                                VerticalAlignment = VerticalAlignment.Center,
-                                Child = new TextBlock
-                                {
-                                    Text = "â— ÄANG DÃ™NG",
-                                    FontSize = 10,
-                                    FontWeight = FontWeights.Bold,
-                                    Foreground = BrushFromHex("#34D399")
-                                }
-                            };
-                            Grid.SetColumn(badge, 2);
-                            grid.Children.Add(badge);
-                        }
-                        else
-                        {
-                            var switchBtn = new Button
-                            {
-                                Content = "â‡„ Äá»•i sang",
-                                Style = (Style)FindResource("AccentButton"),
-                                Height = 28,
-                                Padding = new Thickness(10, 2, 10, 2),
-                                FontSize = 11,
-                                Margin = new Thickness(6, 0, 6, 0)
-                            };
-
-                            string capturedTarget = target;
-                            string capturedEmail = emailVal;
-                            switchBtn.Click += async (s, e) =>
-                            {
-                                if (_isActionBusy) return;
-                                try
-                                {
-                                    await SwitchToAccountAsync(capturedTarget, capturedEmail);
-                                }
-                                catch (Exception ex)
-                                {
-                                    ShowErrorStatus($"Lá»—i Ä‘á»•i tÃ i khoáº£n: {ex.Message}");
-                                }
-                            };
-
-                            Grid.SetColumn(switchBtn, 2);
-                            grid.Children.Add(switchBtn);
-                        }
-
-                        // Delete button
-                        var delBtn = new Button
-                        {
-                            Content = "âœ•",
-                            ToolTip = "XÃ³a tÃ i khoáº£n nÃ y khá»i danh sÃ¡ch",
-                            Style = (Style)FindResource("WindowCtrlButton"),
-                            Width = 24,
-                            Height = 24,
-                            FontSize = 11,
-                            Foreground = BrushFromHex("#94A3B8")
-                        };
-
-                        string targetToDelete = target;
-                        string emailToDelete = emailVal;
-                        delBtn.Click += async (s, e) =>
-                        {
-                            if (_isActionBusy) return;
-                            SetActionBusy(true);
-                            try
-                            {
-                                WinCredNative.Delete(targetToDelete);
-                                _accountQuotaCache.TryRemove(targetToDelete, out _);
-                                TxtStatus.Text = $"ÄÃ£ xÃ³a {emailToDelete}";
-                                TxtStatus.Foreground = Brushes.Salmon;
-                                await RefreshAllAsync(false);
-                            }
-                            catch (Exception ex)
-                            {
-                                ShowErrorStatus($"Lá»—i xÃ³a tÃ i khoáº£n: {ex.Message}");
-                            }
-                            finally
-                            {
-                                SetActionBusy(false);
-                            }
-                        };
-
-                        Grid.SetColumn(delBtn, 3);
-                        grid.Children.Add(delBtn);
-
-                        card.Child = grid;
-                        ProfilesContainer.Children.Add(card);
-
-                        // If this card is the active account and has a live activeBlob, prefer activeBlob for quota
-                        string quotaSourceTarget = isActive && !string.IsNullOrEmpty(activeBlob) ? ActiveCredentialTarget : target;
-                        string? quotaSourceBlob = isActive && !string.IsNullOrEmpty(activeBlob) ? activeBlob : blob;
-
-                        Func<Task<(bool hasToken, QuotaSummary? quota)>>? sharedFetch = null;
-                        if (!string.IsNullOrEmpty(emailVal) && emailVal != "Unknown" && !string.IsNullOrEmpty(quotaSourceBlob))
-                        {
-                            sharedFetch = () =>
-                            {
-                                if (!sharedQuotaByEmail.TryGetValue(emailVal, out var existingTask))
-                                {
-                                    existingTask = FetchQuotaForProfileAsync(quotaSourceTarget, quotaSourceBlob, coreInfo.Endpoint, coreInfo.UserAgent);
-                                    sharedQuotaByEmail[emailVal] = existingTask;
-                                }
-                                return existingTask;
-                            };
-                        }
-
-                        quotaTasks.Add(UpdateCardQuotaAsync(target, quotaSourceBlob, quotaTxt, resetTxt, forceQuota, coreInfo.Endpoint, coreInfo.UserAgent, sharedFetch));
-                    }
-                }
-
-                // 3. Active Account Live Quota Gauges + await all profile quota fetches
-                Func<Task<(bool hasToken, QuotaSummary? quota)>>? activeSharedFetch = null;
-                if (!string.IsNullOrEmpty(activeEmail) && activeEmail != "Unknown" &&
-                    sharedQuotaByEmail.TryGetValue(activeEmail, out var activeCardTask))
-                {
-                    activeSharedFetch = () => activeCardTask;
-                }
-                else if (!string.IsNullOrEmpty(activeEmail) && activeEmail != "Unknown" && !string.IsNullOrEmpty(activeBlob))
-                {
-                    activeSharedFetch = () =>
-                    {
-                        if (!sharedQuotaByEmail.TryGetValue(activeEmail, out var existingTask))
-                        {
-                            existingTask = FetchQuotaForProfileAsync(ActiveCredentialTarget, activeBlob, coreInfo.Endpoint, coreInfo.UserAgent);
-                            sharedQuotaByEmail[activeEmail] = existingTask;
-                        }
-                        return existingTask;
-                    };
-                }
-
-                quotaTasks.Add(FetchActiveCoreQuotaAsync(coreInfo, activeBlob, activeSharedFetch));
-                await Task.WhenAll(quotaTasks);
-                _lastRefreshUtc = DateTime.UtcNow;
-            }
-            finally
-            {
-                _refreshLock.Release();
-            }
-        }
-
-        private async Task UpdateCardQuotaAsync(
-            string target,
-            string? blob,
-            TextBlock quotaTxt,
-            TextBlock resetTxt,
-            bool forceRefresh,
-            string endpoint,
-            string userAgent,
-            Func<Task<(bool hasToken, QuotaSummary? quota)>>? sharedFetch = null)
-        {
-            if (string.IsNullOrEmpty(blob))
-            {
-                quotaTxt.Text = "KhÃ´ng cÃ³ session";
-                resetTxt.Text = "";
-                return;
-            }
-
-            // Check cache
-            if (!forceRefresh && _accountQuotaCache.TryGetValue(target, out var cached) && (DateTime.Now - cached.time).TotalMinutes < 15)
-            {
-                RenderQuotaInfo(quotaTxt, resetTxt, cached.quota);
-                return;
-            }
-
-            var (hasToken, result) = sharedFetch != null
-                ? await sharedFetch()
-                : await FetchQuotaForProfileAsync(target, blob, endpoint, userAgent);
-
-            if (!hasToken)
-            {
-                quotaTxt.Text = "Háº¡n má»©c: Cáº§n Ä‘Äƒng nháº­p láº¡i";
-                quotaTxt.Foreground = BrushFromHex("#F59E0B");
-                resetTxt.Text = "";
-                return;
-            }
-
-            if (result.HasValue)
-            {
-                _accountQuotaCache[target] = (result.Value, DateTime.Now);
-                RenderQuotaInfo(quotaTxt, resetTxt, result.Value);
-            }
-            else
-            {
-                if (_accountQuotaCache.TryGetValue(target, out var oldCached))
-                {
-                    RenderQuotaInfo(quotaTxt, resetTxt, oldCached.quota, true);
-                }
-                else
-                {
-                    quotaTxt.Text = "Háº¡n má»©c: KhÃ´ng táº£i Ä‘Æ°á»£c";
-                    quotaTxt.Foreground = BrushFromHex("#64748B");
-                    resetTxt.Text = "";
-                }
-            }
-        }
-
-        private static string FormatCountdown(TimeSpan span, bool includeDays)
-        {
-            if (span <= TimeSpan.Zero)
-            {
-                return "Äang lÃ m má»›i";
-            }
-
-            if (includeDays)
-            {
-                string dayStr = span.Days > 0 ? $"{span.Days}d " : "";
-                return $"{dayStr}{span.Hours}h";
-            }
-
-            int totalHours = (int)span.TotalHours;
-            return $"{totalHours}h {span.Minutes}m";
-        }
-
-        private void RenderQuotaInfo(TextBlock quotaTxt, TextBlock resetTxt, QuotaSummary quota, bool isStale = false)
-        {
-            string prefix = quota.IsFallbackGroup ? $"[{quota.GroupLabel}] " : "";
-            string weeklyStr = quota.Weekly >= 0 ? $"{quota.Weekly}%" : "--";
-            string fiveHStr = quota.FiveH >= 0 ? $"{quota.FiveH}%" : "--";
-            quotaTxt.Text = $"{prefix}Weekly: {weeklyStr} â€¢ 5H: {fiveHStr}" + (isStale ? " (láº§n trÆ°á»›c)" : "");
-
-            double minPct = (quota.Weekly >= 0 && quota.FiveH >= 0)
-                ? Math.Min(quota.Weekly, quota.FiveH)
-                : Math.Max(quota.Weekly, quota.FiveH);
-
-            if (minPct < 15)
-            {
-                quotaTxt.Foreground = BrushFromHex("#EF4444");
-            }
-            else if (minPct < 40)
-            {
-                quotaTxt.Foreground = BrushFromHex("#F59E0B");
-            }
-            else
-            {
-                quotaTxt.Foreground = BrushFromHex("#34D399");
-            }
-
-            // Format Reset Timeline so user knows which account resets earliest
-            var parts = new List<string>();
-
-            if (quota.FiveH >= 100 && !quota.FiveHReset.HasValue)
-            {
-                parts.Add("5H: Äáº§y 100%");
-            }
-            else if (quota.FiveHReset.HasValue)
-            {
-                var span5h = quota.FiveHReset.Value - DateTime.Now;
-                if (quota.FiveH < 100 && span5h.TotalMinutes > 0)
-                {
-                    parts.Add($"5H reset: {quota.FiveHReset.Value:HH:mm} ({FormatCountdown(span5h, false)})");
-                }
-                else
-                {
-                    parts.Add("5H: Äáº§y 100%");
-                }
-            }
-
-            if (quota.WeeklyReset.HasValue)
-            {
-                var spanW = quota.WeeklyReset.Value - DateTime.Now;
-                if (spanW.TotalMinutes > 0)
-                {
-                    parts.Add($"Tuáº§n reset: {quota.WeeklyReset.Value:dd/MM} ({FormatCountdown(spanW, true)})");
-                }
-            }
-
-            if (parts.Count > 0)
-            {
-                resetTxt.Text = "â³ " + string.Join(" â€¢ ", parts);
-                resetTxt.Foreground = BrushFromHex("#8E9CB2");
-            }
-            else
-            {
-                resetTxt.Text = "";
-            }
-        }
-
-        private void UpdateActiveQuotaUi(QuotaSummary quota)
-        {
-            TxtWeeklyTitle.Text = quota.IsFallbackGroup ? $"{quota.GroupLabel} Weekly Limit" : "Gemini Weekly Limit";
-            Txt5hTitle.Text = quota.IsFallbackGroup ? $"{quota.GroupLabel} 5-Hour Limit" : "Rolling 5-Hour Limit";
-
-            if (quota.Weekly >= 0)
-            {
-                TxtWeeklyPct.Text = $"{quota.Weekly}%";
-                PbWeekly.Value = quota.Weekly;
-
-                var colorHex = quota.Weekly < 15 ? "#EF4444" : quota.Weekly < 40 ? "#F59E0B" : "#38BDF8";
-                var brush = BrushFromHex(colorHex);
-                PbWeekly.Foreground = brush;
-                TxtWeeklyPct.Foreground = brush;
-
-                if (quota.WeeklyReset.HasValue)
-                {
-                    var span = quota.WeeklyReset.Value - DateTime.Now;
-                    TxtWeeklyReset.Text = span > TimeSpan.Zero
-                        ? $"Reset: {span.Days}d {span.Hours}h ({quota.WeeklyReset.Value:dd/MM HH:mm})"
-                        : $"Äang lÃ m má»›i ({quota.WeeklyReset.Value:dd/MM HH:mm})";
-                }
-                else
-                {
-                    TxtWeeklyReset.Text = quota.Weekly >= 100 ? "Äáº§y 100%" : "Reset: --";
-                }
-            }
-            else
-            {
-                TxtWeeklyPct.Text = "--";
-                TxtWeeklyPct.Foreground = BrushFromHex("#38BDF8");
-                PbWeekly.Value = 0;
-                TxtWeeklyReset.Text = "Reset: --";
-            }
-
-            if (quota.FiveH >= 0)
-            {
-                Txt5hPct.Text = $"{quota.FiveH}%";
-                Pb5h.Value = quota.FiveH;
-
-                var colorHex = quota.FiveH < 15 ? "#EF4444" : quota.FiveH < 40 ? "#F59E0B" : "#34D399";
-                var brush = BrushFromHex(colorHex);
-                Pb5h.Foreground = brush;
-                Txt5hPct.Foreground = brush;
-
-                if (quota.FiveHReset.HasValue)
-                {
-                    var span = quota.FiveHReset.Value - DateTime.Now;
-                    Txt5hReset.Text = span > TimeSpan.Zero
-                        ? $"Reset: {(int)span.TotalHours}h {span.Minutes}m ({quota.FiveHReset.Value:HH:mm})"
-                        : $"Äang lÃ m má»›i ({quota.FiveHReset.Value:HH:mm})";
-                }
-                else
-                {
-                    Txt5hReset.Text = quota.FiveH >= 100 ? "Äáº§y 100%" : "Reset: --";
-                }
-            }
-            else
-            {
-                Txt5hPct.Text = "--";
-                Txt5hPct.Foreground = BrushFromHex("#34D399");
-                Pb5h.Value = 0;
-                Txt5hReset.Text = "Reset: --";
-            }
-        }
-
-        private async Task FetchActiveCoreQuotaAsync(
-            CoreInfo coreInfo,
-            string? activeBlob,
-            Func<Task<(bool hasToken, QuotaSummary? quota)>>? sharedFetch = null)
-        {
-            if (coreInfo.Pid != 0 && !string.IsNullOrEmpty(coreInfo.Port) && !string.IsNullOrEmpty(coreInfo.Csrf))
-            {
-                try
-                {
-                    using var req = new HttpRequestMessage(HttpMethod.Post, $"https://127.0.0.1:{coreInfo.Port}/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary")
-                    {
-                        Content = new StringContent("{}", Encoding.UTF8, "application/json")
-                    };
-                    req.Headers.Add("x-codeium-csrf-token", coreInfo.Csrf);
-
-                    using var res = await _localCoreHttpClient.SendAsync(req);
-                    if (res.IsSuccessStatusCode)
-                    {
-                        string json = await res.Content.ReadAsStringAsync();
-                        using var doc = JsonDocument.Parse(json);
-                        if (doc.RootElement.TryGetProperty("response", out var respElem) &&
-                            respElem.TryGetProperty("groups", out var groupsElem))
-                        {
-                            var parsed = ParseQuotaGroups(groupsElem);
-                            if (parsed.HasValue)
-                            {
-                                UpdateActiveQuotaUi(parsed.Value);
-                                return;
-                            }
-                        }
-                    }
-                }
-                catch { }
-            }
-
-            // Fallback: query quota endpoint directly using active gemini:antigravity token (Antigravity 2.35+ no longer exposes --csrf_token)
-            if (!string.IsNullOrEmpty(activeBlob))
-            {
-                var (_, quota) = sharedFetch != null
-                    ? await sharedFetch()
-                    : await FetchQuotaForProfileAsync(ActiveCredentialTarget, activeBlob, coreInfo.Endpoint, coreInfo.UserAgent);
-                if (quota.HasValue)
-                {
-                    UpdateActiveQuotaUi(quota.Value);
-                    return;
-                }
-            }
-
-            TxtWeeklyTitle.Text = "Gemini Weekly Limit";
-            Txt5hTitle.Text = "Rolling 5-Hour Limit";
-            TxtWeeklyPct.Text = "--";
-            TxtWeeklyPct.Foreground = BrushFromHex("#38BDF8");
-            Txt5hPct.Text = "--";
-            Txt5hPct.Foreground = BrushFromHex("#34D399");
-            PbWeekly.Value = 0;
-            Pb5h.Value = 0;
-            TxtWeeklyReset.Text = coreInfo.Pid == 0 ? "Core Language Server Ä‘ang offline" : "KhÃ´ng táº£i Ä‘Æ°á»£c háº¡n má»©c";
-            Txt5hReset.Text = coreInfo.Pid == 0 ? "Má»Ÿ Antigravity Ä‘á»ƒ náº¡p quota" : "Kiá»ƒm tra Ä‘Äƒng nháº­p hoáº·c thá»­ LÃ m má»›i";
-        }
+        #region Actions
 
         private async void BtnAddCurrent_Click(object sender, RoutedEventArgs e)
         {
@@ -1596,39 +1040,38 @@ namespace app
             SetActionBusy(true);
             try
             {
-                string? cur = WinCredNative.Read(ActiveCredentialTarget);
+                string? cur = WinCredNative.Read(ActiveTarget);
                 if (string.IsNullOrEmpty(cur))
                 {
-                    ShowErrorStatus("Lá»—i: KhÃ´ng tÃ¬m tháº¥y session Ä‘Äƒng nháº­p hiá»‡n táº¡i!");
+                    ShowErrorStatus("Lỗi: Không tìm thấy session đăng nhập hiện tại!");
                     return;
                 }
 
-                TxtStatus.Text = "Äang xÃ¡c Ä‘á»‹nh tÃ i khoáº£n hiá»‡n táº¡i...";
+                TxtStatus.Text = "Đang xác minh tài khoản với Google...";
                 TxtStatus.Foreground = Brushes.SkyBlue;
 
-                var session = await ResolveSessionAsync(ActiveCredentialTarget, cur, allowNetworkLookup: true);
-                if (string.IsNullOrEmpty(session.Email) || session.Email == "Unknown")
+                // Always ask Google: the email stored in the live session can be stale.
+                string? email = await _google.VerifyEmailAsync(ActiveTarget, cur);
+                if (email == null)
                 {
-                    ShowErrorStatus("Lá»—i: KhÃ´ng giáº£i mÃ£ Ä‘Æ°á»£c email tá»« session!");
+                    ShowErrorStatus("Lỗi: Không xác minh được tài khoản với Google (kiểm tra mạng hoặc đăng nhập lại Antigravity).");
                     return;
                 }
 
-                string profileBlob = InjectEmailIntoBlob(session.Blob ?? cur, session.Email);
-                string targetName = $"{ProfileTargetPrefix}{session.Email}";
-                if (WinCredNative.Write(targetName, CredentialUserName, profileBlob, out int win32Err))
+                string targetName = GoogleAccountService.ProfileTargetFor(email);
+                if (WinCredNative.Write(targetName, CredUser, GoogleAccountService.WithEmail(cur, email), out int win32Err))
                 {
-                    TxtStatus.Text = $"âœ“ ÄÃ£ lÆ°u tÃ i khoáº£n {session.Email} vÃ o danh sÃ¡ch!";
-                    TxtStatus.Foreground = Brushes.LightGreen;
+                    ShowOkStatus($"✓ Đã lưu tài khoản {email} vào danh sách!");
                     await RefreshAllAsync(true);
                 }
                 else
                 {
-                    ShowErrorStatus($"Lá»—i: KhÃ´ng thá»ƒ ghi vÃ o Windows Credential (Win32={win32Err})");
+                    ShowErrorStatus($"Lỗi: Không thể ghi vào Windows Credential (Win32={win32Err})");
                 }
             }
             catch (Exception ex)
             {
-                ShowErrorStatus($"Lá»—i lÆ°u tÃ i khoáº£n: {ex.Message}");
+                ShowErrorStatus($"Lỗi lưu tài khoản: {ex.Message}");
             }
             finally
             {
@@ -1636,60 +1079,54 @@ namespace app
             }
         }
 
-        private async Task SwitchToAccountAsync(string targetName, string targetEmail)
+        private async Task SwitchToAccountAsync(ProfileEntry entry)
         {
             if (_isActionBusy) return;
             SetActionBusy(true);
             try
             {
-                TxtStatus.Text = $"Äang chuyá»ƒn sang {targetEmail}...";
+                TxtStatus.Text = $"Đang chuyển sang {entry.Email}...";
                 TxtStatus.Foreground = Brushes.SkyBlue;
 
-                // 1. Sync current active session back to its known slot first
-                string? curBlob = WinCredNative.Read(ActiveCredentialTarget);
+                // 1. Back up the live session into its own slot first. Only when Google (or an identical saved
+                //    session) confirms whose it is, so a stale email can never overwrite another account's slot.
+                string? curBlob = WinCredNative.Read(ActiveTarget);
                 if (!string.IsNullOrEmpty(curBlob))
                 {
-                    var curSession = await ResolveSessionAsync(ActiveCredentialTarget, curBlob, allowNetworkLookup: true);
-                    if (!string.IsNullOrEmpty(curSession.Email) &&
-                        curSession.Email != "Unknown" &&
-                        !curSession.Email.Equals(targetEmail, StringComparison.OrdinalIgnoreCase))
+                    string? curRt = GoogleAccountService.ParseBlob(curBlob).RefreshToken;
+                    string? curEmail = await _google.VerifyEmailAsync(ActiveTarget, curBlob)
+                        ?? _profiles.FirstOrDefault(p => p.Verified && curRt != null && p.RefreshToken == curRt)?.Email;
+                    if (curEmail != null && !curEmail.Equals(entry.Email, StringComparison.OrdinalIgnoreCase))
                     {
-                        string backupBlob = InjectEmailIntoBlob(curSession.Blob ?? curBlob, curSession.Email);
-                        WinCredNative.Write($"{ProfileTargetPrefix}{curSession.Email}", CredentialUserName, backupBlob, out _);
+                        WinCredNative.Write(GoogleAccountService.ProfileTargetFor(curEmail), CredUser, GoogleAccountService.WithEmail(curBlob, curEmail), out _);
                     }
                 }
 
-                // 2. Read target profile
-                string? targetBlob = WinCredNative.Read(targetName);
+                // 2. Target slot with a fresh access token
+                string? targetBlob = WinCredNative.Read(entry.Target);
                 if (string.IsNullOrEmpty(targetBlob))
                 {
-                    ShowErrorStatus("Lá»—i: KhÃ´ng tÃ¬m tháº¥y profile Ä‘Ã­ch!");
+                    ShowErrorStatus("Lỗi: Không tìm thấy profile đích!");
                     return;
                 }
 
-                // 2.5 Ensure target token is fresh before passing to Antigravity core
-                var (_, _, targetRt, targetExp) = ExtractInfoFromBlob(targetBlob);
-                if ((!targetExp.HasValue || targetExp.Value <= DateTime.UtcNow.AddMinutes(2)) && !string.IsNullOrEmpty(targetRt))
+                var (accessToken, freshBlob, needsLogin) = await _google.GetAccessTokenAsync(entry.Target, targetBlob);
+                if (accessToken == null && needsLogin)
                 {
-                    var (_, updatedBlob) = await RefreshAccessTokenAsync(targetName, targetBlob, targetRt);
-                    targetBlob = updatedBlob ?? WinCredNative.Read(targetName) ?? targetBlob;
+                    ShowErrorStatus($"Phiên của {entry.Email} đã hết hạn — đăng nhập lại tài khoản này trong Antigravity rồi bấm Lưu.");
+                    return;
                 }
+                targetBlob = GoogleAccountService.WithEmail(freshBlob, entry.Email);
 
-                if (!string.IsNullOrEmpty(targetEmail) && targetEmail != "Unknown")
+                // 3. Make it the live Antigravity session
+                if (!WinCredNative.Write(ActiveTarget, CredUser, targetBlob, out int win32Err))
                 {
-                    targetBlob = InjectEmailIntoBlob(targetBlob, targetEmail);
-                }
-
-                // 3. Write target to active credential
-                if (!WinCredNative.Write(ActiveCredentialTarget, CredentialUserName, targetBlob, out int win32Err))
-                {
-                    ShowErrorStatus($"Lá»—i: KhÃ´ng thá»ƒ cáº­p nháº­t session gemini:antigravity (Win32={win32Err})");
+                    ShowErrorStatus($"Lỗi: Không thể cập nhật session gemini:antigravity (Win32={win32Err})");
                     return;
                 }
 
-                // 4. Gracefully restart all language_server processes
-                var lsProcs = Process.GetProcessesByName("language_server");
-                foreach (var lsProc in lsProcs)
+                // 4. Restart language_server so Antigravity picks up the new session
+                foreach (var lsProc in Process.GetProcessesByName("language_server"))
                 {
                     try
                     {
@@ -1702,14 +1139,12 @@ namespace app
                     }
                 }
 
-                TxtStatus.Text = $"âœ“ ÄÃ£ chuyá»ƒn sang {targetEmail}! Äang náº¡p láº¡i...";
-                TxtStatus.Foreground = Brushes.LightGreen;
+                ShowOkStatus($"✓ Đã chuyển sang {entry.Email}! Đang nạp lại...");
 
-                // Wait 2.5s for Antigravity Electron to restart language_server and reconnect
+                // Wait for Antigravity Electron to restart language_server and reconnect
                 await Task.Delay(2500);
                 await RefreshAllAsync(true);
-                TxtStatus.Text = $"âœ“ Äang cháº¡y trÃªn {targetEmail}";
-                TxtStatus.Foreground = Brushes.LightGreen;
+                ShowOkStatus($"✓ Đang chạy trên {entry.Email}");
             }
             finally
             {
@@ -1723,20 +1158,151 @@ namespace app
             SetActionBusy(true);
             try
             {
-                TxtStatus.Text = "Äang lÃ m má»›i quota táº¥t cáº£ tÃ i khoáº£n...";
+                TxtStatus.Text = "Đang làm mới quota tất cả tài khoản...";
                 TxtStatus.Foreground = Brushes.SkyBlue;
                 await RefreshAllAsync(true);
-                TxtStatus.Text = $"âœ“ ÄÃ£ cáº­p nháº­t lÃºc {DateTime.Now:HH:mm:ss}";
-                TxtStatus.Foreground = Brushes.LightGreen;
+                if (TxtStatus.Foreground == Brushes.SkyBlue)
+                {
+                    ShowOkStatus($"✓ Đã cập nhật lúc {DateTime.Now:HH:mm:ss}");
+                }
             }
             catch (Exception ex)
             {
-                ShowErrorStatus($"Lá»—i lÃ m má»›i: {ex.Message}");
+                ShowErrorStatus($"Lỗi làm mới: {ex.Message}");
             }
             finally
             {
                 SetActionBusy(false);
             }
         }
+
+        #endregion
+
+        #region Export
+
+        /// <summary>Format picker (backup vs email/refresh_token/proxy_url list). Null when cancelled.</summary>
+        private ExportDialog? AskExportOptions(string subtitle)
+        {
+            var dlg = new ExportDialog(subtitle) { Owner = this };
+            return dlg.ShowDialog() == true ? dlg : null;
+        }
+
+        private string? AskSavePath(string defaultName)
+        {
+            var dlg = new SaveFileDialog
+            {
+                Title = "Lưu credential JSON",
+                Filter = "JSON (*.json)|*.json",
+                DefaultExt = ".json",
+                AddExtension = true,
+                OverwritePrompt = true,
+                FileName = defaultName,
+                InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments)
+            };
+            return dlg.ShowDialog(this) == true ? dlg.FileName : null;
+        }
+
+        private static string SafeFileName(string text)
+        {
+            var invalid = Path.GetInvalidFileNameChars();
+            return new string(text.Select(c => invalid.Contains(c) ? '_' : c).ToArray());
+        }
+
+        private static void WriteJsonFile(string path, string json)
+        {
+            File.WriteAllText(path, json, new UTF8Encoding(false));
+        }
+
+        private bool IsLiveAccount(ProfileEntry entry) =>
+            _active != null &&
+            ((_active.RefreshToken != null && _active.RefreshToken == entry.RefreshToken) ||
+             (_active.Trusted && string.Equals(_active.Email, entry.Email, StringComparison.OrdinalIgnoreCase)));
+
+        private ExportItem ToExportItem(ProfileEntry entry) =>
+            new(entry.Email,
+                entry.Target,
+                WinCredNative.Read(entry.Target) ?? entry.Blob,
+                IsLiveAccount(entry),
+                _snapshotCache.TryGetValue(entry.Email, out var cached) ? cached.Snapshot.Plan : null);
+
+        /// <summary>Asks for the format and the file, then writes it. <paramref name="nameStem"/> is the email or null for "all".</summary>
+        private void RunExport(IReadOnlyList<ExportItem> items, string? nameStem)
+        {
+            if (items.Count == 0)
+            {
+                ShowErrorStatus("Chưa có tài khoản nào để xuất.");
+                return;
+            }
+
+            string subtitle = items.Count == 1 ? items[0].Email : $"{items.Count} tài khoản";
+            var options = AskExportOptions(subtitle);
+            if (options == null) return;
+
+            string stamp = DateTime.Now.ToString("yyyyMMdd-HHmm", CultureInfo.InvariantCulture);
+            string stem = nameStem == null ? string.Empty : "-" + SafeFileName(nameStem);
+
+            if (options.Format == ExportFormat.TokenList)
+            {
+                var (json, count, skipped) = CredentialExport.BuildTokenList(items, options.ProxyUrl);
+                if (count == 0)
+                {
+                    ShowErrorStatus("Không có refresh token nào để xuất (" + string.Join(", ", skipped) + ").");
+                    return;
+                }
+
+                string? listPath = AskSavePath($"antigravity-accounts{stem}-{stamp}.json");
+                if (listPath == null) return;
+
+                WriteJsonFile(listPath, json);
+                string note = skipped.Count > 0 ? $" — bỏ qua {skipped.Count} tài khoản thiếu refresh token: {string.Join(", ", skipped)}" : string.Empty;
+                string proxyNote = string.IsNullOrEmpty(options.ProxyUrl) ? "proxy trống" : "proxy " + options.ProxyUrl;
+                ShowOkStatus($"✓ Đã xuất {count} tài khoản ({proxyNote}) → {Path.GetFileName(listPath)}{note}");
+                return;
+            }
+
+            string backupJson = nameStem != null && items.Count == 1
+                ? CredentialExport.BuildSingleBackup(items[0])
+                : CredentialExport.BuildBackup(items);
+            string? path = AskSavePath(nameStem != null
+                ? $"antigravity{stem}-{stamp}.json"
+                : $"antigravity-credentials-{stamp}.json");
+            if (path == null) return;
+
+            WriteJsonFile(path, backupJson);
+            ShowOkStatus(items.Count == 1
+                ? $"✓ Đã xuất {items[0].Email} → {Path.GetFileName(path)}"
+                : $"✓ Đã xuất {items.Count} tài khoản → {Path.GetFileName(path)}");
+        }
+
+        /// <summary>Exports one account (card ⤓ button).</summary>
+        private void ExportSingle(ProfileEntry entry)
+        {
+            RunExport(new[] { ToExportItem(entry) }, entry.Email);
+        }
+
+        private void BtnExportAll_Click(object sender, RoutedEventArgs e)
+        {
+            if (_isActionBusy) return;
+            try
+            {
+                var items = _profiles.Select(ToExportItem).ToList();
+
+                // Include the live session too when it has not been saved yet.
+                if (_active is { Trusted: true, Email: { } liveEmail } live &&
+                    !items.Any(i => string.Equals(i.Email, liveEmail, StringComparison.OrdinalIgnoreCase)))
+                {
+                    PlanInfo? plan = _snapshotCache.TryGetValue(liveEmail, out var cached) ? cached.Snapshot.Plan : null;
+                    items.Add(new ExportItem(liveEmail, ActiveTarget, live.Blob, true, plan));
+                }
+
+                RunExport(items, null);
+            }
+            catch (Exception ex)
+            {
+                ShowErrorStatus($"Lỗi xuất JSON: {ex.Message}");
+            }
+        }
+
+        #endregion
     }
 }
