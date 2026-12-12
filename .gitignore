@@ -2,6 +2,9 @@
 bin/
 obj/
 publish/
+TestResults/
+*.trx
+*.binlog
 *.exe
 *.dll
 *.pdb
@@ -25,3 +28,14 @@ AntigravitySwitcher.ps1
 
 # Credential exports (contain refresh tokens)
 antigravity-*.json
+profiles.json
+credentials*.json
+client_secret*.json
+*.local.json
+.env
+.env.*
+*.key
+*.pem
+*.pfx
+*.p12
+*.log

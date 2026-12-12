@@ -36,8 +36,8 @@ namespace app
     /// Observed behaviour (Antigravity 2.39, Dec 2026):
     ///  - retrieveUserQuotaSummary returns groups per model family, but the "Gemini Models" group is
     ///    missing for some accounts (e.g. Google AI Ultra) and may carry only the weekly bucket.
-    ///  - retrieveUserQuota returns per-model buckets whose remainingFraction is the most restrictive
-    ///    window for that model; its resetTime tells which window it is (&lt;= 5h away => 5-hour window).
+    ///  - Per-model limits can hint at a restrictive window when a reset is present.
+    ///    In 2.40 an "All Models" response can contain only 1.0 placeholders with no reset times.
     ///  - remainingFraction is a proto oneof, so 0 is sent explicitly; a missing value means "unknown".
     /// </summary>
     public static class QuotaParser
@@ -101,12 +101,12 @@ namespace app
                     continue;
                 }
 
-                Family groupFamily = FamilyFromGroupName(GetString(g, "displayName") ?? GetString(g, "name"));
+                Family groupFamily = FamilyFromGroupName(GetString(g, "displayName") ?? GetString(g, "display_name") ?? GetString(g, "name"));
 
                 foreach (var b in buckets.EnumerateArray())
                 {
                     if (b.ValueKind != JsonValueKind.Object) continue;
-                    string bucketId = GetString(b, "bucketId") ?? GetString(b, "id") ?? string.Empty;
+                    string bucketId = GetString(b, "bucketId") ?? GetString(b, "bucket_id") ?? GetString(b, "id") ?? string.Empty;
                     Family family = FamilyFromBucketId(bucketId);
                     if (family == Family.Other)
                     {
@@ -151,6 +151,13 @@ namespace app
         public static bool HasReportedWeekly(QuotaGroup? group) =>
             group?.Weekly is { IsReported: true };
 
+        public static bool AllWindowsFull(AccountSnapshot snapshot)
+        {
+            static bool Full(QuotaWindow w) => w.IsReported && w.IsKnown && !w.IsLowerBound && w.Percent >= FullPercent;
+            static bool Both(QuotaGroup? group) => group != null && Full(group.Weekly) && Full(group.FiveHour);
+            return Both(snapshot.Gemini) && Both(snapshot.ThirdParty);
+        }
+
         public static ModelFloors ParsePerModel(JsonElement root)
         {
             ModelFloor? gemini = null, thirdParty = null;
@@ -191,17 +198,14 @@ namespace app
             var weekly = summary?.Weekly ?? QuotaWindow.Unknown;
             var fiveHour = summary?.FiveHour ?? QuotaWindow.Unknown;
 
-            if (floor is { } f)
+            // A full per-model bucket does not establish either remaining window.
+            // Only explicit weekly/5h buckets can confirm 100%.
+            if (floor is { Percent: >= 0 and < FullPercent } f)
             {
                 bool weeklyOpen = !weekly.IsKnown && !weekly.Disabled;
                 bool fiveHourOpen = !fiveHour.IsKnown && !fiveHour.Disabled;
 
-                if (f.Percent >= FullPercent)
-                {
-                    if (weeklyOpen) weekly = new QuotaWindow(100, weekly.ResetLocal, false);
-                    if (fiveHourOpen) fiveHour = new QuotaWindow(100, fiveHour.ResetLocal, false);
-                }
-                else if (f.ResetLocal is not { } reset || reset <= nowLocal)
+                if (f.ResetLocal is not { } reset || reset <= nowLocal)
                 {
                     if (f.Percent > 0)
                     {
@@ -320,7 +324,8 @@ namespace app
             if ((bucket.TryGetProperty("remainingFraction", out var p) ||
                  bucket.TryGetProperty("remaining_fraction", out p)) && p.ValueKind == JsonValueKind.Number)
             {
-                return Math.Round(Math.Clamp(p.GetDouble() * 100, 0, 100), 1);
+                if (p.TryGetDouble(out double fraction) && fraction is >= 0 and <= 1)
+                    return Math.Round(fraction * 100, 1);
             }
             return -1;
         }

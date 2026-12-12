@@ -1,0 +1,92 @@
+<Window x:Class="usage.UsageWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Antigravity Usage" Icon="app.ico" Width="420" SizeToContent="Height"
+        WindowStartupLocation="CenterScreen" WindowStyle="None" ResizeMode="NoResize"
+        Background="Transparent" AllowsTransparency="True"
+        FontFamily="Segoe UI" Foreground="#F1F5F9" UseLayoutRounding="True">
+    <Window.Resources>
+        <Style TargetType="Button">
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Foreground" Value="#C6D1E4"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Padding" Value="10,6"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Box" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}" CornerRadius="7">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Box" Property="Background" Value="#374C6F"/></Trigger>
+                            <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Box" Property="Opacity" Value="0.6"/></Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <DataTemplate x:Key="Meter">
+            <StackPanel Margin="10,0">
+                <DockPanel>
+                    <TextBlock Text="{Binding Name}" Foreground="#B0BED2" VerticalAlignment="Center"/>
+                    <TextBlock Text="{Binding Value}" Foreground="{Binding Color}" HorizontalAlignment="Right" FontSize="18" FontWeight="SemiBold"/>
+                </DockPanel>
+                <ProgressBar Height="6" Margin="0,7,0,6" Maximum="100" Value="{Binding Percent, Mode=OneWay}" Foreground="{Binding Color}">
+                    <ProgressBar.Template>
+                        <ControlTemplate TargetType="ProgressBar">
+                            <Grid>
+                                <Border x:Name="PART_Track" CornerRadius="3" Background="#303C50"/>
+                                <Border x:Name="PART_Indicator" CornerRadius="3" Background="{TemplateBinding Foreground}" HorizontalAlignment="Left"/>
+                            </Grid>
+                        </ControlTemplate>
+                    </ProgressBar.Template>
+                </ProgressBar>
+                <TextBlock Text="{Binding Reset}" FontSize="11" Foreground="#9AAAC1"/>
+            </StackPanel>
+        </DataTemplate>
+        <Style x:Key="Card" TargetType="Border">
+            <Setter Property="Background" Value="#192235"/>
+            <Setter Property="Padding" Value="6,14,6,16"/>
+            <Setter Property="CornerRadius" Value="12"/>
+            <Setter Property="Margin" Value="0,0,0,10"/>
+        </Style>
+    </Window.Resources>
+    <Border BorderBrush="#354158" Background="#0E1523" BorderThickness="1" CornerRadius="16" Padding="18,12,18,16">
+        <StackPanel>
+            <DockPanel Background="Transparent" MouseLeftButtonDown="DragTitle" Margin="0,0,0,15">
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                    <Button Content="—" ToolTip="Thu nhỏ" Click="MinimizeWindow"/>
+                    <Button Content="✕" ToolTip="Đóng" Click="CloseWindow"/>
+                </StackPanel>
+                <Image Source="app.ico" Height="20" Width="20" Margin="0,0,9,0"/>
+                <TextBlock Text="Antigravity Usage" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center"/>
+            </DockPanel>
+            <TextBlock Text="Hạn mức còn lại" FontWeight="SemiBold" FontSize="21"/>
+            <TextBlock Text="Nguồn là phiên agy CLI, có thể khác tài khoản trên Desktop." TextWrapping="Wrap" Foreground="#A5B5CF" Margin="0,4,0,16"/>
+            <Border Style="{StaticResource Card}">
+                <StackPanel>
+                    <TextBlock Text="Gemini" FontSize="14" FontWeight="SemiBold" Foreground="#8DCFFF" Margin="10,0,0,7"/>
+                    <UniformGrid Rows="1">
+                        <ContentControl x:Name="GeminiWeekly" ContentTemplate="{StaticResource Meter}"/>
+                        <ContentControl x:Name="GeminiShort" ContentTemplate="{StaticResource Meter}"/>
+                    </UniformGrid>
+                </StackPanel>
+            </Border>
+            <Border Style="{StaticResource Card}">
+                <StackPanel>
+                    <TextBlock Text="Claude / GPT" FontSize="14" FontWeight="SemiBold" Foreground="#FDBA96" Margin="10,0,0,7"/>
+                    <UniformGrid Rows="1">
+                        <ContentControl x:Name="OtherWeekly" ContentTemplate="{StaticResource Meter}"/>
+                        <ContentControl x:Name="OtherShort" ContentTemplate="{StaticResource Meter}"/>
+                    </UniformGrid>
+                </StackPanel>
+            </Border>
+            <DockPanel Margin="0,5,0,0">
+                <Button x:Name="Refresh" DockPanel.Dock="Right" Content="Xem hạn mức" Click="RefreshUsage" Background="#2456AD"
+                        Padding="15,9" Foreground="White" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                <TextBlock x:Name="Status" Margin="0,0,14,0" Foreground="#B0BED2" TextWrapping="Wrap" VerticalAlignment="Center"
+                           Text="Chỉ chạy agy usage khi bạn bấm nút."/>
+            </DockPanel>
+        </StackPanel>
+    </Border>
+</Window>

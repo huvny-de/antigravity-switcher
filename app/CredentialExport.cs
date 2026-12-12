@@ -14,11 +14,37 @@ namespace app
         private static readonly JsonSerializerOptions Compact = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
         private static readonly JsonSerializerOptions Indented = new() { WriteIndented = true, Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
-        /// <summary>One account: the raw credential blob (same shape as gemini:antigravity) with id_token_email set.</summary>
-        public static string BuildSingleBackup(ExportItem item) =>
-            GoogleAccountService.PrettyPrint(GoogleAccountService.WithEmail(item.Blob, item.Email));
+        private static JsonNode BackupCredential(ExportItem item)
+        {
+            var node = JsonNode.Parse(GoogleAccountService.WithEmail(item.Blob, item.Email))
+                ?? throw new JsonException("Dữ liệu phiên không hợp lệ.");
+            RemoveProxyFields(node);
+            return node;
+        }
 
-        /// <summary>Several accounts with metadata, each carrying its full credential blob.</summary>
+        private static void RemoveProxyFields(JsonNode? node)
+        {
+            if (node is JsonObject obj)
+            {
+                foreach (var (key, value) in obj.ToArray())
+                {
+                    if (key.Contains("proxy", StringComparison.OrdinalIgnoreCase))
+                        obj.Remove(key);
+                    else
+                        RemoveProxyFields(value);
+                }
+            }
+            else if (node is JsonArray array)
+            {
+                foreach (var value in array) RemoveProxyFields(value);
+            }
+        }
+
+        /// <summary>One account in the original session shape, excluding proxy settings.</summary>
+        public static string BuildSingleBackup(ExportItem item) =>
+            BackupCredential(item).ToJsonString(Indented);
+
+        /// <summary>Several accounts with metadata, excluding proxy settings.</summary>
         public static string BuildBackup(IReadOnlyList<ExportItem> items)
         {
             var accounts = new JsonArray();
@@ -31,7 +57,7 @@ namespace app
                     ["active"] = item.Active,
                     ["plan"] = item.Plan?.ShortLabel,
                     ["plan_name"] = item.Plan?.FullName,
-                    ["credential"] = JsonNode.Parse(GoogleAccountService.WithEmail(item.Blob, item.Email))
+                    ["credential"] = BackupCredential(item)
                 });
             }
 
@@ -45,10 +71,9 @@ namespace app
         }
 
         /// <summary>
-        /// <c>[{"email":"…","refresh_token":"…","proxy_url":"…"}]</c>, one account per line so proxies are easy
-        /// to edit by hand. Accounts without a refresh token are left out and reported in <c>Skipped</c>.
+        /// Only email and refresh_token, one account per line. Missing tokens are reported in Skipped.
         /// </summary>
-        public static (string Json, int Count, List<string> Skipped) BuildTokenList(IReadOnlyList<ExportItem> items, string proxyUrl)
+        public static (string Json, int Count, List<string> Skipped) BuildTokenList(IReadOnlyList<ExportItem> items)
         {
             var lines = new List<string>();
             var skipped = new List<string>();
@@ -68,8 +93,7 @@ namespace app
                 var entry = new JsonObject
                 {
                     ["email"] = item.Email,
-                    ["refresh_token"] = refreshToken,
-                    ["proxy_url"] = proxyUrl ?? string.Empty
+                    ["refresh_token"] = refreshToken
                 };
                 lines.Add("  " + entry.ToJsonString(Compact));
             }

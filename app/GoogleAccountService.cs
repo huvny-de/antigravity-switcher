@@ -10,12 +10,13 @@ namespace app
 {
     public sealed record SessionTokens(string? AccessToken, string? RefreshToken, DateTime? ExpiryUtc, string? StoredEmail);
 
-    public enum SnapshotStatus { Ok, NeedsLogin, Failed }
+    public enum SnapshotStatus { Ok, NeedsLogin, Failed, RefreshUnavailable }
 
     public sealed record SnapshotResult(SnapshotStatus Status, AccountSnapshot? Snapshot)
     {
         public static readonly SnapshotResult NeedsLogin = new(SnapshotStatus.NeedsLogin, null);
         public static readonly SnapshotResult Failed = new(SnapshotStatus.Failed, null);
+        public static readonly SnapshotResult RefreshUnavailable = new(SnapshotStatus.RefreshUnavailable, null);
     }
 
     /// <summary>
@@ -25,7 +26,6 @@ namespace app
     /// </summary>
     public sealed class GoogleAccountService
     {
-        public const string ActiveCredentialTarget = "gemini:antigravity";
         public const string ProfileTargetPrefix = "gemini:antigravity_profile_";
         public const string CredentialUserName = "antigravity";
         public const string DefaultEndpoint = "https://daily-cloudcode-pa.googleapis.com";
@@ -38,31 +38,26 @@ namespace app
         private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(12) };
 
         private readonly ConcurrentDictionary<string, string> _verifiedEmailByRefreshToken = new();
-        private readonly ConcurrentDictionary<string, (string Token, DateTime ExpiryUtc)> _accessTokenByRefreshToken = new();
+        private readonly ConcurrentDictionary<string, TokenGrant> _grantByRefreshToken = new();
         private readonly ConcurrentDictionary<string, SemaphoreSlim> _refreshGates = new();
+        private readonly HttpClient _tokenClient;
 
-        // Google OAuth Client for Antigravity Desktop Public Client (RFC 8252)
-        // Stored as obfuscated byte sequence to avoid false-positive flagging by public repo secret scanners
-        private static string DecryptSecret(byte[] data)
+        internal const string ClientIdVariable = "ANTIGRAVITY_SWITCHER_CLIENT_ID";
+        internal const string ClientSecretVariable = "ANTIGRAVITY_SWITCHER_CLIENT_SECRET";
+        private readonly string? _clientId;
+        private readonly string? _clientSecret;
+
+        public GoogleAccountService() : this(Http, Environment.GetEnvironmentVariable(ClientIdVariable),
+            Environment.GetEnvironmentVariable(ClientSecretVariable)) { }
+
+        internal GoogleAccountService(HttpClient tokenClient, string? clientId, string? clientSecret)
         {
-            byte[] res = new byte[data.Length];
-            for (int i = 0; i < data.Length; i++) res[i] = (byte)(data[i] ^ 0x5C);
-            return Encoding.UTF8.GetString(res);
+            _tokenClient = tokenClient;
+            _clientId = clientId;
+            _clientSecret = clientSecret;
         }
 
-        private static readonly string OAUTH_CLIENT_ID = DecryptSecret(new byte[] {
-            0x6D, 0x6C, 0x6B, 0x6D, 0x6C, 0x6C, 0x6A, 0x6C, 0x6A, 0x6C, 0x69, 0x65, 0x6D, 0x71, 0x28, 0x31,
-            0x34, 0x2F, 0x2F, 0x35, 0x32, 0x6E, 0x34, 0x6E, 0x6D, 0x30, 0x3F, 0x2E, 0x39, 0x6E, 0x6F, 0x69,
-            0x2A, 0x28, 0x33, 0x30, 0x33, 0x36, 0x34, 0x68, 0x3B, 0x68, 0x6C, 0x6F, 0x39, 0x2C, 0x72, 0x3D,
-            0x2C, 0x2C, 0x2F, 0x72, 0x3B, 0x33, 0x33, 0x3B, 0x30, 0x39, 0x29, 0x2F, 0x39, 0x2E, 0x3F, 0x33,
-            0x32, 0x28, 0x39, 0x32, 0x28, 0x72, 0x3F, 0x33, 0x31
-        });
-
-        private static readonly string OAUTH_CLIENT_SECRET = DecryptSecret(new byte[] {
-            0x1B, 0x13, 0x1F, 0x0F, 0x0C, 0x04, 0x71, 0x17, 0x69, 0x64, 0x1A, 0x0B, 0x0E, 0x68, 0x64, 0x6A,
-            0x10, 0x38, 0x10, 0x16, 0x6D, 0x31, 0x10, 0x1E, 0x64, 0x2F, 0x04, 0x1F, 0x68, 0x26, 0x6A, 0x2D,
-            0x18, 0x1D, 0x3A
-        });
+        internal bool CanRefresh => !string.IsNullOrWhiteSpace(_clientId) && !string.IsNullOrWhiteSpace(_clientSecret);
 
         #region Blob helpers
 
@@ -110,7 +105,7 @@ namespace app
         }
 
         /// <summary>Returns the blob with <c>id_token_email</c> set, keeping it under the Credential Manager size limit.</summary>
-        public static string WithEmail(string blob, string email)
+        public static string WithEmail(string blob, string email, bool? unified = null)
         {
             if (string.IsNullOrEmpty(blob) || string.IsNullOrWhiteSpace(email)) return blob;
             try
@@ -118,6 +113,9 @@ namespace app
                 if (JsonNode.Parse(blob) is JsonObject obj)
                 {
                     obj["id_token_email"] = email;
+                    // Only adapt the format when activating a slot. Saved profiles keep their original fields.
+                    if (unified == true) obj["unified"] = true;
+                    if (unified == false) obj.Remove("unified");
                     return Fit(obj);
                 }
             }
@@ -199,10 +197,12 @@ namespace app
 
             if (Usable(t.AccessToken, t.ExpiryUtc)) return (t.AccessToken, blob, false);
             if (t.RefreshToken == null) return (null, blob, true);
+            if (!CanRefresh) return (null, blob, false);
 
-            if (_accessTokenByRefreshToken.TryGetValue(t.RefreshToken, out var cached) && Usable(cached.Token, cached.ExpiryUtc))
+            // Switching uses the returned blob. A cached token alone would leave an expired token in it.
+            if (_grantByRefreshToken.TryGetValue(t.RefreshToken, out var cached) && Usable(cached.AccessToken, cached.ExpiryUtc))
             {
-                return (cached.Token, blob, false);
+                return (cached.AccessToken, ApplyGrant(blob, cached), false);
             }
 
             var gate = _refreshGates.GetOrAdd(t.RefreshToken, _ => new SemaphoreSlim(1, 1));
@@ -210,18 +210,18 @@ namespace app
             try
             {
                 // Another caller (same account, e.g. live session + its slot) may have refreshed meanwhile.
-                if (_accessTokenByRefreshToken.TryGetValue(t.RefreshToken, out cached) && Usable(cached.Token, cached.ExpiryUtc))
+                if (_grantByRefreshToken.TryGetValue(t.RefreshToken, out cached) && Usable(cached.AccessToken, cached.ExpiryUtc))
                 {
-                    return (cached.Token, blob, false);
+                    return (cached.AccessToken, ApplyGrant(blob, cached), false);
                 }
 
                 var (grant, invalidGrant) = await RequestTokenAsync(t.RefreshToken);
                 if (grant == null) return (null, blob, invalidGrant);
 
-                _accessTokenByRefreshToken[t.RefreshToken] = (grant.AccessToken, grant.ExpiryUtc);
+                _grantByRefreshToken[t.RefreshToken] = grant;
                 if (grant.NewRefreshToken != null)
                 {
-                    _accessTokenByRefreshToken[grant.NewRefreshToken] = (grant.AccessToken, grant.ExpiryUtc);
+                    _grantByRefreshToken[grant.NewRefreshToken] = grant;
                 }
                 if (grant.Email != null)
                 {
@@ -229,10 +229,10 @@ namespace app
                     if (grant.NewRefreshToken != null) _verifiedEmailByRefreshToken[grant.NewRefreshToken] = grant.Email;
                 }
 
-                string updated = blob;
-                if (IsProfileTarget(target))
+                string updated = ApplyGrant(blob, grant);
+                // A manual save can replace the slot while the refresh request is in flight.
+                if (IsProfileTarget(target) && WinCredNative.Read(target) == blob)
                 {
-                    updated = ApplyGrant(blob, grant);
                     WinCredNative.Write(target, CredentialUserName, updated, out _);
                 }
                 return (grant.AccessToken, updated, false);
@@ -260,18 +260,18 @@ namespace app
             return blob;
         }
 
-        private static async Task<(TokenGrant? Grant, bool InvalidGrant)> RequestTokenAsync(string refreshToken)
+        private async Task<(TokenGrant? Grant, bool InvalidGrant)> RequestTokenAsync(string refreshToken)
         {
             try
             {
                 using var content = new FormUrlEncodedContent(new Dictionary<string, string>
                 {
-                    ["client_id"] = OAUTH_CLIENT_ID,
-                    ["client_secret"] = OAUTH_CLIENT_SECRET,
+                    ["client_id"] = _clientId!,
+                    ["client_secret"] = _clientSecret!,
                     ["refresh_token"] = refreshToken,
                     ["grant_type"] = "refresh_token"
                 });
-                using var res = await Http.PostAsync("https://oauth2.googleapis.com/token", content);
+                using var res = await _tokenClient.PostAsync("https://oauth2.googleapis.com/token", content);
                 string json = await res.Content.ReadAsStringAsync();
                 using var doc = JsonDocument.Parse(json);
                 var root = doc.RootElement;
@@ -380,14 +380,17 @@ namespace app
 
         public async Task<SnapshotResult> FetchSnapshotAsync(string target, string blob, string endpoint, string userAgent)
         {
+            SnapshotResult Unavailable(bool needsLogin) => needsLogin ? SnapshotResult.NeedsLogin
+                : CanRefresh ? SnapshotResult.Failed : SnapshotResult.RefreshUnavailable;
+
             var (at, updatedBlob, needsLogin) = await GetAccessTokenAsync(target, blob);
-            if (at == null) return needsLogin ? SnapshotResult.NeedsLogin : SnapshotResult.Failed;
+            if (at == null) return Unavailable(needsLogin);
 
             var (result, unauthorized) = await QueryAsync(at, endpoint, userAgent);
             if (unauthorized)
             {
                 (at, _, needsLogin) = await GetAccessTokenAsync(target, updatedBlob, rejectedToken: at);
-                if (at == null) return needsLogin ? SnapshotResult.NeedsLogin : SnapshotResult.Failed;
+                if (at == null) return Unavailable(needsLogin);
                 (result, _) = await QueryAsync(at, endpoint, userAgent);
             }
             return result;

@@ -1,7 +1,7 @@
 ﻿<Window x:Class="app.ExportDialog"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Xuất credential JSON"
+        Title="Xuất JSON"
         Width="410"
         SizeToContent="Height"
         WindowStartupLocation="CenterOwner"
@@ -17,33 +17,26 @@
             <DropShadowEffect Color="#000000" BlurRadius="20" ShadowDepth="4" Opacity="0.7"/>
         </Border.Effect>
         <StackPanel>
-            <TextBlock Text="⤓ Xuất credential JSON" FontSize="14" FontWeight="Bold" Foreground="#FFFFFF"/>
-            <TextBlock x:Name="TxtSubtitle" FontSize="11" Foreground="#94A3B8" Margin="0,2,0,12" TextTrimming="CharacterEllipsis"/>
+            <TextBlock Text="Xuất JSON" FontSize="16" FontWeight="SemiBold" Foreground="#FFFFFF"/>
+            <TextBlock x:Name="TxtSubtitle" FontSize="12" Foreground="#AABBD0" Margin="0,2,0,14" TextTrimming="CharacterEllipsis"/>
 
             <TextBlock Text="ĐỊNH DẠNG" FontSize="10" FontWeight="Bold" Foreground="#94A3B8" Margin="0,0,0,6"/>
 
-            <RadioButton x:Name="RbBackup" GroupName="ExportFormat" Foreground="#E2E8F0" Cursor="Hand">
-                <StackPanel Margin="2,0,0,0">
-                    <TextBlock Text="Backup đầy đủ" FontSize="12" FontWeight="SemiBold"/>
-                    <TextBlock Text="Giữ nguyên credential Antigravity (access/refresh token, expiry) để khôi phục sau." FontSize="10" Foreground="#8E9CB2" TextWrapping="Wrap"/>
+            <RadioButton x:Name="RbTokenList" GroupName="ExportFormat" Foreground="#E2E8F0" Cursor="Hand">
+                <StackPanel Margin="4,0,0,0">
+                    <TextBlock Text="Danh sách tài khoản · không có proxy" FontSize="13" FontWeight="SemiBold"/>
+                    <TextBlock Text="[{&quot;email&quot;:&quot;…&quot;,&quot;refresh_token&quot;:&quot;…&quot;}]" FontFamily="Consolas" FontSize="12"
+                               Foreground="#7DD3FC" Margin="0,4,0,0"/>
                 </StackPanel>
             </RadioButton>
 
-            <RadioButton x:Name="RbTokenList" GroupName="ExportFormat" Foreground="#E2E8F0" Cursor="Hand" Margin="0,10,0,0">
-                <StackPanel Margin="2,0,0,0">
-                    <TextBlock Text="Danh sách email / refresh_token / proxy_url" FontSize="12" FontWeight="SemiBold"/>
-                    <TextBlock Text="[{&quot;email&quot;:&quot;…&quot;,&quot;refresh_token&quot;:&quot;…&quot;,&quot;proxy_url&quot;:&quot;…&quot;}]" FontFamily="Consolas" FontSize="10" Foreground="#7DD3FC" Margin="0,1,0,0"/>
+            <RadioButton x:Name="RbBackup" GroupName="ExportFormat" Foreground="#E2E8F0" Cursor="Hand" Margin="0,14,0,0">
+                <StackPanel Margin="4,0,0,0">
+                    <TextBlock Text="Bản sao lưu phiên" FontSize="13" FontWeight="SemiBold"/>
+                    <TextBlock Text="Giữ thông tin phiên và thời hạn để khôi phục sau. Bỏ các trường proxy." FontSize="11.5"
+                               Foreground="#A5B5CB" TextWrapping="Wrap" Margin="0,3,0,0"/>
                 </StackPanel>
             </RadioButton>
-
-            <StackPanel x:Name="ProxyPanel" Margin="20,8,0,0">
-                <TextBlock Text="proxy_url (tuỳ chọn — để trống thì ghi chuỗi rỗng)" FontSize="10" Foreground="#94A3B8" Margin="0,0,0,3"/>
-                <TextBox x:Name="TxtProxy" FontSize="11.5" FontFamily="Consolas" Padding="6,4"
-                         Background="#0F1420" Foreground="#F0F2F8" BorderBrush="#3B4866" CaretBrush="#F0F2F8"
-                         ToolTip="Ví dụ: socks5://host:1080, socks5://user:pass@host:1080, http://host:8080 — áp dụng cho mọi tài khoản trong file"
-                         TextChanged="TxtProxy_TextChanged"/>
-                <TextBlock x:Name="TxtProxyError" FontSize="10" Foreground="#EF4444" Margin="0,3,0,0" TextWrapping="Wrap" Visibility="Collapsed"/>
-            </StackPanel>
 
             <Border Background="#2B2012" BorderBrush="#7A5A1A" BorderThickness="1" CornerRadius="8" Padding="9,7" Margin="0,14,0,0">
                 <TextBlock FontSize="10.5" Foreground="#FCD34D" TextWrapping="Wrap"
@@ -52,7 +45,7 @@
 
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,14,0,0">
                 <Button Content="Huỷ" Style="{StaticResource GlassButton}" Height="30" MinWidth="80" Margin="0,0,8,0" IsCancel="True" Click="BtnCancel_Click"/>
-                <Button Content="⤓ Chọn nơi lưu…" Style="{StaticResource AccentButton}" Height="30" MinWidth="130" IsDefault="True" Click="BtnOk_Click"/>
+                <Button Content="Chọn nơi lưu…" Style="{StaticResource AccentButton}" Height="32" MinWidth="130" IsDefault="True" Click="BtnOk_Click"/>
             </StackPanel>
         </StackPanel>
     </Border>

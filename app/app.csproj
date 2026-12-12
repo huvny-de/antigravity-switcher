@@ -8,6 +8,7 @@
     <UseWPF>true</UseWPF>
     <ApplicationIcon>app.ico</ApplicationIcon>
     <AssemblyName>AntigravitySwitcher</AssemblyName>
+    <Version>1.2.0</Version>
   </PropertyGroup>
 
   <ItemGroup>
@@ -16,6 +17,7 @@
 
   <ItemGroup>
     <Resource Include="app.ico" />
+    <InternalsVisibleTo Include="AntigravitySwitcher.Tests" />
   </ItemGroup>
 
 </Project>

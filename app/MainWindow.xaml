@@ -3,14 +3,41 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Antigravity Multi-Session Hub"
         Icon="app.ico"
-        Width="450" Height="740"
+        Width="940" Height="760" MinWidth="720" MinHeight="480"
+        UseLayoutRounding="True"
         WindowStartupLocation="CenterScreen"
         AllowsTransparency="True"
         WindowStyle="None"
         Background="Transparent"
-        ResizeMode="NoResize"
+        ResizeMode="CanResizeWithGrip"
         Topmost="True"
         FontFamily="Segoe UI, Segoe UI Variable">
+
+    <Window.Resources>
+        <Style x:Key="GroupingOption" TargetType="RadioButton">
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Foreground" Value="#AABBD0"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RadioButton">
+                        <Border x:Name="Box" CornerRadius="6" Background="Transparent" Padding="12,6">
+                            <ContentPresenter VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Box" Property="Background" Value="#27334A"/>
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Box" Property="Background" Value="#254678"/>
+                                <Setter Property="Foreground" Value="#E1F1FF"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
 
     <!-- Translucent Dark Acrylic Outer Container -->
     <Border Background="#F20F121C" CornerRadius="18" BorderBrush="#35FFFFFF" BorderThickness="1.2">
@@ -66,25 +93,25 @@
                             <TextBlock Text="PHIÊN ĐANG KẾT NỐI" FontSize="10" FontWeight="Bold" Foreground="#60A5FA" Margin="0,0,6,0"/>
                             <Border x:Name="ActiveDot" Width="6" Height="6" CornerRadius="3" Background="#10B981" VerticalAlignment="Center"/>
                         </StackPanel>
-                        <StackPanel Orientation="Horizontal" Margin="0,2,0,0">
-                            <TextBlock x:Name="TxtActiveEmail" Text="Đang đọc session..." FontSize="13" FontWeight="SemiBold" Foreground="#FFFFFF" TextTrimming="CharacterEllipsis" MaxWidth="190" VerticalAlignment="Center"/>
-                            <Border x:Name="ActivePlanChip" Visibility="Collapsed" CornerRadius="5" BorderThickness="1" Padding="5,0,5,1" Margin="6,0,0,0" VerticalAlignment="Center">
+                        <DockPanel Margin="0,2,10,0" HorizontalAlignment="Left">
+                            <Border DockPanel.Dock="Right" x:Name="ActivePlanChip" Visibility="Collapsed" CornerRadius="5" BorderThickness="1" Padding="5,0,5,1" Margin="6,0,0,0" VerticalAlignment="Center">
                                 <TextBlock x:Name="TxtActivePlan" FontSize="9" FontWeight="Bold"/>
                             </Border>
-                        </StackPanel>
+                            <TextBlock x:Name="TxtActiveEmail" Text="Đang đọc phiên..." FontSize="15" FontWeight="SemiBold" Foreground="#FFFFFF" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                        </DockPanel>
                     </StackPanel>
 
                     <!-- Add to List Button -->
-                    <Button Grid.Column="2" x:Name="BtnAddCurrent" Style="{StaticResource AccentButton}" Content="➕ Lưu tài khoản" ToolTip="Lưu session tài khoản hiện tại vào danh sách" Padding="8,5" FontSize="11" VerticalAlignment="Center" Click="BtnAddCurrent_Click"/>
+                    <Button Grid.Column="2" x:Name="BtnAddCurrent" Style="{StaticResource AccentButton}" Content="＋ Lưu tài khoản" ToolTip="Lưu phiên hiện tại vào danh sách" Padding="12,7" VerticalAlignment="Center" Click="BtnAddCurrent_Click"/>
                 </Grid>
             </Border>
 
             <!-- 3. Quotas Section (Gemini + Claude/GPT, like Antigravity's "View Usage") -->
             <Border Grid.Row="2" Background="#181D2B" CornerRadius="14" BorderBrush="#25FFFFFF" BorderThickness="1" Padding="12,10,12,8" Margin="0,0,0,12">
-                <StackPanel>
-                    <TextBlock Text="HẠN MỨC SESSION HIỆN TẠI" FontSize="10" FontWeight="Bold" Foreground="#94A3B8" Margin="0,0,0,8"/>
-                    <TextBlock Text="GEMINI" FontSize="9.5" FontWeight="Bold" Foreground="#7DD3FC" Margin="0,0,0,4"/>
-                    <Grid Margin="0,0,0,8">
+                <UniformGrid Rows="1">
+                  <StackPanel Margin="0,0,16,0">
+                    <TextBlock Text="GEMINI" FontSize="11" FontWeight="Bold" Foreground="#7DD3FC" Margin="0,0,0,6"/>
+                    <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="14"/>
@@ -92,7 +119,7 @@
                         </Grid.ColumnDefinitions>
                         <StackPanel Grid.Column="0">
                             <Grid Margin="0,0,0,3">
-                                <TextBlock Text="Weekly" FontSize="10.5" Foreground="#CBD5E1"/>
+                                <TextBlock Text="Tuần" FontSize="11" Foreground="#CBD5E1"/>
                                 <TextBlock x:Name="TxtGemWPct" Text="--" FontSize="10.5" FontWeight="Bold" Foreground="#64748B" HorizontalAlignment="Right"/>
                             </Grid>
                             <Border Height="6" CornerRadius="3" Background="#0F1420" ClipToBounds="True">
@@ -111,7 +138,9 @@
                             <TextBlock x:Name="TxtGem5Reset" Text="Reset: --" FontSize="9.5" Foreground="#64748B" HorizontalAlignment="Right" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
                         </StackPanel>
                     </Grid>
-                    <TextBlock Text="CLAUDE / GPT" FontSize="9.5" FontWeight="Bold" Foreground="#FDBA74" Margin="0,0,0,4"/>
+                  </StackPanel>
+                  <StackPanel Margin="16,0,0,0">
+                    <TextBlock Text="CLAUDE / GPT" FontSize="11" FontWeight="Bold" Foreground="#FDBA74" Margin="0,0,0,6"/>
                     <Grid Margin="0">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*"/>
@@ -120,7 +149,7 @@
                         </Grid.ColumnDefinitions>
                         <StackPanel Grid.Column="0">
                             <Grid Margin="0,0,0,3">
-                                <TextBlock Text="Weekly" FontSize="10.5" Foreground="#CBD5E1"/>
+                                <TextBlock Text="Tuần" FontSize="11" Foreground="#CBD5E1"/>
                                 <TextBlock x:Name="TxtTpWPct" Text="--" FontSize="10.5" FontWeight="Bold" Foreground="#64748B" HorizontalAlignment="Right"/>
                             </Grid>
                             <Border Height="6" CornerRadius="3" Background="#0F1420" ClipToBounds="True">
@@ -139,7 +168,8 @@
                             <TextBlock x:Name="TxtTp5Reset" Text="Reset: --" FontSize="9.5" Foreground="#64748B" HorizontalAlignment="Right" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
                         </StackPanel>
                     </Grid>
-                </StackPanel>
+                  </StackPanel>
+                </UniformGrid>
             </Border>
 
             <!-- 4. Dynamic Profile List Header & Scroll Area -->
@@ -149,14 +179,57 @@
                     <RowDefinition Height="*"/>
                 </Grid.RowDefinitions>
 
-                <Grid Grid.Row="0" Margin="2,0,2,6">
-                    <TextBlock x:Name="TxtProfileCount" Text="DANH SÁCH TÀI KHOẢN (0)" FontSize="10" FontWeight="Bold" Foreground="#94A3B8"/>
-                    <TextBlock Text="1-Click Switch" FontSize="10" Foreground="#64748B" HorizontalAlignment="Right"/>
+                <Grid Grid.Row="0" Margin="13,0,0,10" x:Name="ProfileToolbar">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <CheckBox x:Name="SelectAll" Foreground="#E2E8F0" Content="Chọn tất cả"
+                                  IsEnabled="False" VerticalAlignment="Center" Click="SelectAll_Click"/>
+                        <TextBlock x:Name="TxtProfileCount" Text="Đã chọn 0 / 0" Foreground="#9AABC3" Margin="12,0,14,0" VerticalAlignment="Center"/>
+                        <Button x:Name="BtnTagSelected" Content="Gán nhóm" Style="{StaticResource GlassButton}"
+                                Padding="10,5" IsEnabled="False" Click="BtnTagSelected_Click"/>
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                        <TextBlock Text="Hiển thị" VerticalAlignment="Center" Foreground="#9AABC3" Margin="0,0,10,0"/>
+                        <Border Background="#181F30" CornerRadius="8" Padding="3">
+                            <StackPanel Orientation="Horizontal">
+                                <RadioButton Content="Không nhóm" Style="{StaticResource GroupingOption}" IsChecked="True" Checked="Grouping_Checked"/>
+                                <RadioButton x:Name="GroupByDate" Content="Ngày tạo" ToolTip="Ngày lưu hồ sơ lần đầu trên máy này" Style="{StaticResource GroupingOption}" Checked="Grouping_Checked"/>
+                                <RadioButton x:Name="GroupByTag" Content="Tag / nhóm" Style="{StaticResource GroupingOption}" Checked="Grouping_Checked"/>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
                 </Grid>
 
                 <!-- Scrollable Account List -->
-                <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-                    <StackPanel x:Name="ProfilesContainer" Margin="0,0,4,0"/>
+                <ScrollViewer x:Name="ProfileScroll" Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                    <ScrollViewer.Resources>
+                        <Style TargetType="ScrollBar">
+                            <Setter Property="Width" Value="13"/>
+                            <Setter Property="Template">
+                                <Setter.Value>
+                                    <ControlTemplate TargetType="ScrollBar">
+                                        <Track x:Name="PART_Track" IsDirectionReversed="True" Orientation="Vertical">
+                                            <Track.DecreaseRepeatButton>
+                                                <RepeatButton Command="ScrollBar.PageUpCommand" Opacity="0" Focusable="False"/>
+                                            </Track.DecreaseRepeatButton>
+                                            <Track.Thumb>
+                                                <Thumb MinHeight="26">
+                                                    <Thumb.Template>
+                                                        <ControlTemplate TargetType="Thumb">
+                                                            <Border CornerRadius="3" Margin="6,0,1,0" Background="#455675"/>
+                                                        </ControlTemplate>
+                                                    </Thumb.Template>
+                                                </Thumb>
+                                            </Track.Thumb>
+                                            <Track.IncreaseRepeatButton>
+                                                <RepeatButton Command="ScrollBar.PageDownCommand" Opacity="0" Focusable="False"/>
+                                            </Track.IncreaseRepeatButton>
+                                        </Track>
+                                    </ControlTemplate>
+                                </Setter.Value>
+                            </Setter>
+                        </Style>
+                    </ScrollViewer.Resources>
+                    <StackPanel x:Name="ProfilesContainer"/>
                 </ScrollViewer>
             </Grid>
 
@@ -168,10 +241,11 @@
                         <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
 
-                    <TextBlock x:Name="TxtStatus" Text="Sẵn sàng" FontSize="11" Foreground="#94A3B8" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+                    <TextBlock x:Name="TxtStatus" Text="Sẵn sàng" FontSize="11" Foreground="#94A3B8" VerticalAlignment="Center" Margin="0,0,6,0" TextWrapping="Wrap" MaxHeight="68" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
                     <StackPanel Grid.Column="1" Orientation="Horizontal">
-                        <Button x:Name="BtnExportAll" Style="{StaticResource GlassButton}" Padding="8,4" FontSize="11" Margin="0,0,6,0" Content="⤓ Xuất JSON" ToolTip="Xuất credential JSON của tất cả tài khoản ra file" Click="BtnExportAll_Click"/>
-                        <Button x:Name="BtnRefresh" Style="{StaticResource GlassButton}" Padding="8,4" FontSize="11" Content="⟳ Làm mới" Click="BtnRefresh_Click"/>
+                        <Button x:Name="BtnRefresh" Style="{StaticResource GlassButton}" Margin="0,0,8,0" Content="⟳  Làm mới" Click="BtnRefresh_Click"/>
+                        <Button x:Name="BtnExportSelected" Style="{StaticResource AccentButton}" MinWidth="132" IsEnabled="False"
+                                Content="Xuất JSON (0)" ToolTip="Chỉ xuất những tài khoản đã chọn" Click="BtnExportSelected_Click"/>
                     </StackPanel>
                 </Grid>
             </Border>

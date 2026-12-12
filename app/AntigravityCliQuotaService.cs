@@ -8,16 +8,15 @@ namespace app
 {
     internal static class AntigravityCliQuotaService
     {
-        public static async Task<SummaryGroups?> TryFetchAsync(string activeBlob)
+        public static async Task<SummaryGroups?> TryFetchAsync(string activeTarget, string activeBlob)
         {
             string cli = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "agy", "bin", "agy.exe");
             if (!File.Exists(cli)) return null;
 
-            // On Windows agy uses the same Credential Manager entry. Attribute the result
-            // to the verified live session only if that sign-in still matches after the command.
+            // Only attribute the result if the same sign-in is active before and after the command.
             string? refreshToken = GoogleAccountService.ParseBlob(activeBlob).RefreshToken;
-            if (refreshToken == null || !IsCurrentSession(refreshToken)) return null;
+            if (refreshToken == null || !IsCurrentSession(activeTarget, refreshToken)) return null;
 
             var start = new ProcessStartInfo(cli)
             {
@@ -33,7 +32,8 @@ namespace app
             {
                 start.ArgumentList.Add(arg);
             }
-            foreach (string variable in new[] { "GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS" })
+            foreach (string variable in new[] { "GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS",
+                GoogleAccountService.ClientIdVariable, GoogleAccountService.ClientSecretVariable })
             {
                 start.Environment.Remove(variable);
             }
@@ -48,7 +48,7 @@ namespace app
                 var output = process.StandardOutput.ReadToEndAsync(timeout.Token);
                 var errors = process.StandardError.BaseStream.CopyToAsync(Stream.Null, timeout.Token);
                 await Task.WhenAll(process.WaitForExitAsync(timeout.Token), output, errors);
-                if (process.ExitCode != 0 || !IsCurrentSession(refreshToken)) return null;
+                if (process.ExitCode != 0 || !IsCurrentSession(activeTarget, refreshToken)) return null;
 
                 using var response = JsonDocument.Parse(await output);
                 return QuotaParser.ParseCliSummary(response.RootElement);
@@ -68,10 +68,20 @@ namespace app
             }
         }
 
-        private static bool IsCurrentSession(string refreshToken)
+        private static bool IsCurrentSession(string activeTarget, string refreshToken)
         {
-            string? blob = WinCredNative.Read(GoogleAccountService.ActiveCredentialTarget);
-            return GoogleAccountService.ParseBlob(blob).RefreshToken == refreshToken;
+            try
+            {
+                var current = LiveCredential.Read();
+                if (current.Target != activeTarget || GoogleAccountService.ParseBlob(current.Blob).RefreshToken != refreshToken)
+                    return false;
+
+                // Older agy builds may still use the legacy entry. /usage does not identify its account.
+                if (!current.IsUnified) return true;
+                string? legacy = WinCredNative.Read(LiveCredential.LegacyTarget);
+                return string.IsNullOrEmpty(legacy) || GoogleAccountService.ParseBlob(legacy).RefreshToken == refreshToken;
+            }
+            catch (Win32Exception) { return false; }
         }
     }
 }

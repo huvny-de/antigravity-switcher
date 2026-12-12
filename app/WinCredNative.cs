@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -8,6 +9,15 @@ namespace app
     {
         // Windows CredWriteW enforces CRED_MAX_CREDENTIAL_BLOB_SIZE = 5 * 512 = 2560 bytes.
         public const int MaxBlobBytes = 2560;
+        private const int ErrorNotFound = 1168;
+
+        private static void CheckReadError()
+        {
+            // A failed read must never be mistaken for a signed-out session or an empty profile list.
+            int error = Marshal.GetLastWin32Error();
+            if (error != ErrorNotFound)
+                throw new Win32Exception(error, $"Không đọc được Windows Credential Manager (Win32={error}).");
+        }
 
         [DllImport("Advapi32.dll", EntryPoint = "CredReadW", SetLastError = true, CharSet = CharSet.Unicode)]
         private static extern bool CredRead(string target, int type, int reservedFlag, out IntPtr pCredential);
@@ -45,6 +55,7 @@ namespace app
         {
             if (!CredRead(target, 1, 0, out IntPtr pCred))
             {
+                CheckReadError();
                 return null;
             }
 
@@ -114,11 +125,12 @@ namespace app
             return CredDelete(target, 1, 0);
         }
 
-        public static List<string> ListTargets(string prefix)
+        public static List<(string Target, DateOnly? LastWritten)> ListProfiles(string prefix)
         {
-            var list = new List<string>();
-            if (!CredEnumerate(null, 0, out int count, out IntPtr pCreds))
+            var list = new List<(string Target, DateOnly? LastWritten)>();
+            if (!CredEnumerate(prefix + "*", 0, out int count, out IntPtr pCreds))
             {
+                CheckReadError();
                 return list;
             }
 
@@ -131,7 +143,8 @@ namespace app
                     var c = Marshal.PtrToStructure<CREDENTIAL>(ptrs[i]);
                     if (c.TargetName != null && c.TargetName.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
                     {
-                        list.Add(c.TargetName);
+                        long time = ((long)c.LastWritten.dwHighDateTime << 32) | (uint)c.LastWritten.dwLowDateTime;
+                        list.Add((c.TargetName, time > 0 ? DateOnly.FromDateTime(DateTime.FromFileTime(time)) : null));
                     }
                 }
             }

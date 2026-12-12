@@ -1,0 +1,82 @@
+<UserControl x:Class="app.ProfileCard" x:ClassModifier="internal"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             Focusable="False" Margin="0,0,0,6">
+    <Border BorderThickness="1" CornerRadius="10" Padding="12,9,9,9">
+        <Border.Style>
+            <Style TargetType="Border">
+                <Setter Property="Background" Value="#181D2B"/>
+                <Setter Property="BorderBrush" Value="#25FFFFFF"/>
+                <Style.Triggers>
+                    <DataTrigger Binding="{Binding Visibility, ElementName=ActiveBadge}" Value="Visible">
+                        <Setter Property="Background" Value="#162921"/>
+                        <Setter Property="BorderBrush" Value="#237754"/>
+                    </DataTrigger>
+                    <DataTrigger Binding="{Binding IsChecked, ElementName=Selector}" Value="True">
+                        <Setter Property="Background" Value="#192B48"/>
+                        <Setter Property="BorderBrush" Value="#478AE6"/>
+                    </DataTrigger>
+                </Style.Triggers>
+            </Style>
+        </Border.Style>
+        <Grid>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="28"/>
+                <ColumnDefinition Width="44"/>
+                <ColumnDefinition Width="10*"/>
+                <ColumnDefinition Width="12*" MinWidth="200"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <CheckBox x:Name="Selector" VerticalAlignment="Center" HorizontalAlignment="Left"/>
+            <Border Grid.Column="1" x:Name="Avatar" Width="34" Height="34" CornerRadius="17"
+                    HorizontalAlignment="Left" VerticalAlignment="Center" BorderThickness="1">
+                <TextBlock x:Name="Initials" FontSize="12" FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <StackPanel Grid.Column="2" VerticalAlignment="Center" Margin="0,0,12,0">
+                <DockPanel HorizontalAlignment="Left">
+                    <Border x:Name="PlanChip" DockPanel.Dock="Right" CornerRadius="4" BorderThickness="1" Padding="4,0,4,1"
+                            Margin="6,0,0,0" VerticalAlignment="Center" Visibility="Collapsed">
+                        <TextBlock x:Name="PlanText" FontSize="9" FontWeight="Bold"/>
+                    </Border>
+                    <TextBlock x:Name="Email" FontSize="13" FontWeight="SemiBold" Foreground="White" TextTrimming="CharacterEllipsis"/>
+                </DockPanel>
+                <Button x:Name="EditButton" Margin="0,5,0,0" Cursor="Hand" HorizontalAlignment="Left" Foreground="#A4C7F7">
+                    <Button.Template>
+                        <ControlTemplate TargetType="Button">
+                            <Border Background="Transparent">
+                                <ContentPresenter/>
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter Property="Foreground" Value="White"/>
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Button.Template>
+                    <DockPanel>
+                        <TextBlock Text="&#xE70F;" FontFamily="Segoe MDL2 Assets" FontSize="11" VerticalAlignment="Center" Margin="0,0,5,0"/>
+                        <TextBlock x:Name="CreatedOn" DockPanel.Dock="Right" Foreground="#A2B0C6" FontSize="11" Margin="7,0,0,0"/>
+                        <TextBlock x:Name="TagName" FontSize="11" TextTrimming="CharacterEllipsis"/>
+                    </DockPanel>
+                </Button>
+            </StackPanel>
+            <StackPanel Grid.Column="3" VerticalAlignment="Center" Margin="0,0,10,0">
+                <TextBlock x:Name="GeminiLine" FontSize="11.5" TextWrapping="Wrap" Foreground="#94A3B8" Text="Đang kiểm tra…"/>
+                <TextBlock x:Name="ThirdPartyLine" FontSize="11.5" TextWrapping="Wrap" Margin="0,1,0,0" Visibility="Collapsed"/>
+                <TextBlock x:Name="ResetLine" FontSize="10.5" Foreground="#9DADC2" TextWrapping="Wrap" Margin="0,2,0,0"/>
+            </StackPanel>
+            <StackPanel Grid.Column="4" Orientation="Horizontal" VerticalAlignment="Center">
+                <Grid Width="96" Margin="0,0,6,0">
+                    <Border x:Name="ActiveBadge" Background="#133B30" CornerRadius="6" Padding="5,7" Visibility="Collapsed">
+                        <TextBlock Text="●  ĐANG DÙNG" FontSize="10" FontWeight="Bold" Foreground="#34D399" HorizontalAlignment="Center"/>
+                    </Border>
+                    <Button x:Name="SwitchButton" Content="⇄  Đổi sang" Style="{StaticResource AccentButton}" Padding="8,6"/>
+                </Grid>
+                <Button x:Name="ExportButton" FontFamily="Segoe MDL2 Assets" Content="&#xE896;" ToolTip="Chỉ xuất tài khoản này"
+                        Style="{StaticResource WindowCtrlButton}" Foreground="#B5C7DF"/>
+                <Button x:Name="DeleteButton" FontFamily="Segoe MDL2 Assets" Content="&#xE74D;" ToolTip="Xóa tài khoản khỏi danh sách"
+                        Style="{StaticResource WindowCtrlButton}" Foreground="#B5C7DF"/>
+            </StackPanel>
+        </Grid>
+    </Border>
+</UserControl>

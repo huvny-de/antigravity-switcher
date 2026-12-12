@@ -1,3 +1,5 @@
 <Solution>
   <Project Path="app/app.csproj" />
+  <Project Path="tests/AntigravitySwitcher.Tests.csproj" />
+  <Project Path="usage/AntigravityUsage.csproj" />
 </Solution>

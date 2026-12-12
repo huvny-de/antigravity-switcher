@@ -6,7 +6,6 @@ using System.Management;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Controls;
@@ -19,7 +18,6 @@ namespace app
 {
     public partial class MainWindow : Window
     {
-        private const string ActiveTarget = GoogleAccountService.ActiveCredentialTarget;
         private const string ProfilePrefix = GoogleAccountService.ProfileTargetPrefix;
         private const string CredUser = GoogleAccountService.CredentialUserName;
         private const string UnverifiedActiveKey = "\u0001live-session";
@@ -47,37 +45,37 @@ namespace app
         private ActiveSession? _active;
 
         /// <summary>A saved slot. Verified = Google confirmed the email for this session in this app run.</summary>
-        private sealed record ProfileEntry(string Target, string Blob, string Email, bool Verified, string? RefreshToken);
+        internal sealed record ProfileEntry(string Target, string Blob, string Email, bool Verified, string? RefreshToken);
 
         /// <summary>The live Antigravity session. Trusted = email confirmed by Google or by an identical saved session.</summary>
-        private sealed record ActiveSession(string Blob, string? Email, bool Trusted, string? RefreshToken);
+        private sealed record ActiveSession(string Target, string Blob, string? Email, bool Trusted, string? RefreshToken);
 
-        private sealed class CardView
-        {
-            public required ProfileEntry Entry { get; init; }
-            public required TextBlock GeminiLine { get; init; }
-            public required TextBlock ThirdPartyLine { get; init; }
-            public required TextBlock ResetLine { get; init; }
-            public required Border PlanChip { get; init; }
-            public required TextBlock PlanText { get; init; }
-        }
+        private ProfileCatalog _catalog = new();
+        private readonly Dictionary<string, ProfileCard> _cards = new(StringComparer.OrdinalIgnoreCase);
+        private readonly List<(CheckBox Selector, IReadOnlyList<string> Targets)> _groupSelectors = new();
 
         public MainWindow()
         {
             InitializeComponent();
+            Width = Math.Min(Width, SystemParameters.WorkArea.Width);
+            Height = Math.Min(Height, SystemParameters.WorkArea.Height);
             UpdatePinButtonColor();
 
-            // Zero automatic background polling!
-            // Only refreshes when window is activated / focused (>2 min stale) or manually requested
+            // Refocusing after signing in should immediately show the new account, even inside the cooldown.
             Activated += async (s, e) =>
             {
-                if (!_isLoaded || _isActionBusy || _refreshLock.CurrentCount == 0 || (DateTime.UtcNow - _lastRefreshUtc).TotalMinutes < 2)
+                if (!_isLoaded || _isActionBusy || _refreshLock.CurrentCount == 0)
                 {
                     return;
                 }
 
                 try
                 {
+                    if ((DateTime.UtcNow - _lastRefreshUtc).TotalMinutes < 2)
+                    {
+                        var live = LiveCredential.Read();
+                        if (live.Blob == _active?.Blob && (_active == null || live.Target == _active.Target)) return;
+                    }
                     await RefreshAllAsync(false);
                 }
                 catch (Exception ex)
@@ -93,6 +91,16 @@ namespace app
                 {
                     TxtStatus.Text = "Đang xác minh tài khoản & tải hạn mức...";
                     TxtStatus.Foreground = Brushes.SkyBlue;
+                    try
+                    {
+                        _catalog = new ProfileCatalog(Path.Combine(
+                            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                            "AntigravitySwitcher", "profiles.json"));
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+                    {
+                        ShowErrorStatus($"Không đọc được dữ liệu nhóm. Thay đổi chỉ có hiệu lực trong phiên này. {ex.Message}");
+                    }
                     await RefreshAllAsync(true);
                     if (TxtStatus.Foreground == Brushes.SkyBlue)
                     {
@@ -132,7 +140,8 @@ namespace app
             _isActionBusy = busy;
             BtnAddCurrent.IsEnabled = !busy;
             BtnRefresh.IsEnabled = !busy;
-            BtnExportAll.IsEnabled = !busy;
+            ProfileToolbar.IsEnabled = !busy;
+            BtnExportSelected.IsEnabled = !busy && SelectedProfiles().Any();
             ProfilesContainer.IsEnabled = !busy;
         }
 
@@ -285,19 +294,21 @@ namespace app
                 var core = await Task.Run(GetCoreInfo);
 
                 // 1. Live session + saved slots
-                string? activeBlob = WinCredNative.Read(ActiveTarget);
-                if (string.IsNullOrEmpty(activeBlob)) activeBlob = null;
+                var initial = LiveCredential.Read();
 
-                var slots = WinCredNative.ListTargets(ProfilePrefix)
-                    .Select(t => (Target: t, Blob: WinCredNative.Read(t)))
+                var slots = WinCredNative.ListProfiles(ProfilePrefix)
+                    .Select(p => (p.Target, p.LastWritten, Blob: WinCredNative.Read(p.Target)))
                     .Where(s => !string.IsNullOrEmpty(s.Blob))
-                    .Select(s => (s.Target, Blob: s.Blob!))
+                    .Select(s => (s.Target, s.LastWritten, Blob: s.Blob!))
                     .ToList();
+                foreach (var slot in slots)
+                    _catalog.Remember(slot.Target, slot.LastWritten, estimated: true);
 
                 // 2. Ask Google who each session really belongs to (network only once per session per app run)
-                var activeEmailTask = activeBlob != null
-                    ? _google.VerifyEmailAsync(ActiveTarget, activeBlob)
+                Task<string?> VerifyLiveAsync(LiveCredential session) => session.Blob != null
+                    ? _google.VerifyEmailAsync(session.Target, session.Blob)
                     : Task.FromResult<string?>(null);
+                var activeEmailTask = VerifyLiveAsync(initial);
                 var slotEmailTasks = slots.Select(s => _google.VerifyEmailAsync(s.Target, s.Blob)).ToList();
                 await Task.WhenAll(slotEmailTasks.Append(activeEmailTask));
 
@@ -333,39 +344,42 @@ namespace app
                 }
 
                 // 4. Live session identity: Google's answer, else a verified slot holding the same refresh token.
+                // A sign-in can finish while the saved slots are being verified.
+                var live = LiveCredential.Read();
                 ActiveSession? active = null;
-                if (activeBlob != null)
+                if (live.Blob is { } activeBlob)
                 {
                     var t = GoogleAccountService.ParseBlob(activeBlob);
-                    string? email = activeEmailTask.Result
+                    string? verifiedEmail = initial.SameSession(live) ? activeEmailTask.Result : await VerifyLiveAsync(live);
+                    string? email = verifiedEmail
                         ?? profiles.FirstOrDefault(p => p.Verified && p.RefreshToken != null && p.RefreshToken == t.RefreshToken)?.Email;
                     bool trusted = email != null;
                     email ??= t.StoredEmail; // last resort only: may be stale after Antigravity signs into another account
-                    active = new ActiveSession(activeBlob, email, trusted, t.RefreshToken);
+                    active = new ActiveSession(live.Target, activeBlob, email, trusted, t.RefreshToken);
 
-                    if (trusted)
+                    if (trusted && live.SameSession(LiveCredential.Read()))
                     {
                         profiles = SyncLiveSessionIntoSlot(active, profiles);
                     }
                 }
 
-                _profiles = profiles;
                 _active = active;
 
                 RenderActiveHeader(active);
-                var cards = RenderProfileCards(profiles, active);
+                RenderProfileCards(profiles);
                 if (notes.Count > 0)
                 {
                     TxtStatus.Text = "🛠 Đã " + string.Join("; ", notes);
                     TxtStatus.Foreground = Brushes.Gold;
                 }
+                SaveCatalog();
 
                 // 5. Quota + plan, one fetch per account (the live session has the freshest tokens)
                 string? activeKey = active == null ? null : (active.Trusted && active.Email != null ? active.Email : UnverifiedActiveKey);
                 var sources = new Dictionary<string, (string Target, string Blob)>(StringComparer.OrdinalIgnoreCase);
                 if (active != null && activeKey != null)
                 {
-                    sources[activeKey] = (ActiveTarget, active.Blob);
+                    sources[activeKey] = (active.Target, active.Blob);
                 }
                 foreach (var p in profiles)
                 {
@@ -380,7 +394,7 @@ namespace app
                 await Task.WhenAll(sources.Select(async kv =>
                 {
                     var (result, stale) = await GetSnapshotAsync(kv.Key, kv.Value.Target, kv.Value.Blob, core, forceQuota);
-                    ApplySnapshot(kv.Key, result, stale, cards, activeKey, core);
+                    ApplySnapshot(kv.Key, result, stale, activeKey, core);
                 }));
 
                 _lastRefreshUtc = DateTime.UtcNow;
@@ -421,6 +435,7 @@ namespace app
                 string.Equals(other, verifiedEmail, StringComparison.OrdinalIgnoreCase))
             {
                 WinCredNative.Delete(target);
+                _catalog.Rename(target, correctTarget);
                 notes.Add($"gộp slot trùng {wrongName} → {verifiedEmail}");
                 return (correctTarget, blob, true);
             }
@@ -432,6 +447,7 @@ namespace app
             }
 
             WinCredNative.Delete(target);
+            _catalog.Rename(target, correctTarget);
             notes.Add($"đổi tên slot {wrongName} → {verifiedEmail} (token bên trong là của {verifiedEmail})");
             return (correctTarget, movedBlob, false);
         }
@@ -468,7 +484,7 @@ namespace app
             }
 
             var cloudTask = _google.FetchSnapshotAsync(target, blob, core.Endpoint, core.UserAgent);
-            bool verifiedActive = target == ActiveTarget && key != UnverifiedActiveKey;
+            bool verifiedActive = target == _active?.Target && key != UnverifiedActiveKey;
             var local = verifiedActive
                 ? await AntigravityQuotaService.TryFetchAsync(core.ProcessIds, key)
                 : null;
@@ -476,7 +492,7 @@ namespace app
             if (verifiedActive && !QuotaParser.HasReportedWeekly(local?.Gemini) &&
                 !QuotaParser.HasReportedWeekly(result.Snapshot?.Gemini))
             {
-                var cli = await AntigravityCliQuotaService.TryFetchAsync(blob);
+                var cli = await AntigravityCliQuotaService.TryFetchAsync(target, blob);
                 if (QuotaParser.HasReportedWeekly(cli?.Gemini))
                 {
                     local = new SummaryGroups(
@@ -504,11 +520,11 @@ namespace app
             return (result, false);
         }
 
-        private void ApplySnapshot(string key, SnapshotResult result, bool stale, List<CardView> cards, string? activeKey, CoreInfo core)
+        private void ApplySnapshot(string key, SnapshotResult result, bool stale, string? activeKey, CoreInfo core)
         {
-            foreach (var card in cards.Where(c => string.Equals(c.Entry.Email, key, StringComparison.OrdinalIgnoreCase)))
+            foreach (var profile in _profiles.Where(p => string.Equals(p.Email, key, StringComparison.OrdinalIgnoreCase)))
             {
-                RenderCard(card, result, stale);
+                RenderCard(_cards[profile.Target], result, stale);
             }
 
             if (activeKey != null && string.Equals(key, activeKey, StringComparison.OrdinalIgnoreCase))
@@ -516,6 +532,7 @@ namespace app
                 string? message = result.Status switch
                 {
                     SnapshotStatus.NeedsLogin => "Phiên hết hạn — đăng nhập lại",
+                    SnapshotStatus.RefreshUnavailable => "Cần đăng nhập lại hoặc cấu hình OAuth",
                     SnapshotStatus.Failed => core.Running ? "Không tải được hạn mức" : "Không tải được (Antigravity đang tắt?)",
                     _ => null
                 };
@@ -681,7 +698,8 @@ namespace app
             var parts = new List<string>();
             AddLimitingReset(parts, "Gemini", s.Gemini);
             AddLimitingReset(parts, "Claude", s.ThirdParty);
-            return parts.Count == 0 ? "✓ Hạn mức đang đầy" : "⏳ " + string.Join(" • ", parts);
+            if (parts.Count > 0) return "⏳ " + string.Join(" • ", parts);
+            return QuotaParser.AllWindowsFull(s) ? "✓ Hạn mức đang đầy" : "Chưa có giờ đặt lại hạn mức";
         }
 
         /// <summary>Adds when the most depleted window of a group refills.</summary>
@@ -701,16 +719,19 @@ namespace app
             parts.Add($"{label} {limiting.Name} {at} ({FormatCountdown(reset - now)})".Replace(' ', ' '));
         }
 
-        private static void RenderCard(CardView card, SnapshotResult result, bool stale)
+        private static void RenderCard(ProfileCard card, SnapshotResult result, bool stale)
         {
             card.ThirdPartyLine.Visibility = Visibility.Visible;
             card.ResetLine.Foreground = SubtleBrush;
 
             switch (result.Status)
             {
+                case SnapshotStatus.RefreshUnavailable:
                 case SnapshotStatus.NeedsLogin:
                     card.GeminiLine.Inlines.Clear();
-                    card.GeminiLine.Inlines.Add(new Run("Phiên hết hạn — cần đăng nhập lại tài khoản này") { Foreground = WarnBrush });
+                    card.GeminiLine.Inlines.Add(new Run(result.Status == SnapshotStatus.RefreshUnavailable
+                        ? "Cần đăng nhập lại hoặc cấu hình OAuth để tự làm mới phiên."
+                        : "Phiên hết hạn — cần đăng nhập lại tài khoản này") { Foreground = WarnBrush });
                     card.ThirdPartyLine.Visibility = Visibility.Collapsed;
                     card.ResetLine.Text = "";
                     return;
@@ -730,216 +751,181 @@ namespace app
             RenderPlanChip(card.PlanChip, card.PlanText, s.Plan);
         }
 
-        private List<CardView> RenderProfileCards(List<ProfileEntry> profiles, ActiveSession? active)
+        internal void RenderProfileCards(List<ProfileEntry> profiles)
         {
-            TxtProfileCount.Text = $"DANH SÁCH TÀI KHOẢN ({profiles.Count})";
-            ProfilesContainer.Children.Clear();
-            var cards = new List<CardView>();
-
-            if (profiles.Count == 0)
-            {
-                ProfilesContainer.Children.Add(new Border
-                {
-                    Background = BrushFromHex("#151A26"),
-                    CornerRadius = new CornerRadius(10),
-                    BorderBrush = BrushFromHex("#20FFFFFF"),
-                    BorderThickness = new Thickness(1),
-                    Padding = new Thickness(14),
-                    Margin = new Thickness(0, 4, 0, 4),
-                    Child = new TextBlock
-                    {
-                        Text = "Chưa có tài khoản nào được lưu.\nBấm '➕ Lưu tài khoản' ở trên để thêm phiên hiện tại vào danh sách!",
-                        Foreground = LabelBrush,
-                        FontSize = 11,
-                        TextAlignment = TextAlignment.Center
-                    }
-                });
-                return cards;
-            }
-
+            var selected = SelectedProfiles().ToDictionary(p => p.Target, p => p.Email, StringComparer.OrdinalIgnoreCase);
+            _profiles = profiles;
+            _cards.Clear();
             foreach (var entry in profiles)
             {
-                bool isActive = active != null &&
-                                ((active.RefreshToken != null && active.RefreshToken == entry.RefreshToken) ||
-                                 (active.Trusted && string.Equals(active.Email, entry.Email, StringComparison.OrdinalIgnoreCase)));
-                cards.Add(BuildCard(entry, isActive));
+                bool wasSelected = selected.TryGetValue(entry.Target, out var previousEmail) &&
+                    string.Equals(entry.Email, previousEmail, StringComparison.OrdinalIgnoreCase);
+                _cards.Add(entry.Target, BuildCard(entry, wasSelected));
             }
-            return cards;
+            ShowGroups();
         }
 
-        private CardView BuildCard(ProfileEntry entry, bool isActive)
+        private void Grouping_Checked(object sender, RoutedEventArgs e)
         {
-            var card = new Border
-            {
-                Background = BrushFromHex(isActive ? "#1A2B23" : "#181D2B"),
-                CornerRadius = new CornerRadius(10),
-                BorderBrush = BrushFromHex(isActive ? "#10B981" : "#25FFFFFF"),
-                BorderThickness = new Thickness(1),
-                Padding = new Thickness(10, 8, 8, 8),
-                Margin = new Thickness(0, 0, 0, 6)
-            };
+            if (ProfilesContainer == null) return; // Initial radio selection during InitializeComponent.
+            ShowGroups();
+            ProfileScroll.ScrollToTop();
+        }
 
-            var grid = new Grid();
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(34, GridUnitType.Pixel) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-            // Avatar badge
-            var badgeStyle = GetAvatarBadge(entry.Email, isActive);
-            var letterBorder = new Border
+        private void ShowGroups()
+        {
+            ProfilesContainer.Children.Clear();
+            _groupSelectors.Clear();
+            if (_profiles.Count == 0)
             {
-                Width = 28,
-                Height = 28,
-                CornerRadius = new CornerRadius(14),
-                Background = badgeStyle.bg,
-                BorderBrush = badgeStyle.border,
-                BorderThickness = new Thickness(1),
-                Margin = new Thickness(0, 0, 6, 0),
-                VerticalAlignment = VerticalAlignment.Top,
-                Child = new TextBlock
+                ProfilesContainer.Children.Add(new TextBlock
                 {
-                    Text = badgeStyle.label,
-                    Foreground = badgeStyle.fg,
-                    FontSize = 10,
-                    FontWeight = FontWeights.Bold,
-                    HorizontalAlignment = HorizontalAlignment.Center,
-                    VerticalAlignment = VerticalAlignment.Center
+                    Text = "Chưa có tài khoản nào được lưu. Bấm “Lưu tài khoản” để thêm phiên hiện tại.",
+                    Foreground = LabelBrush,
+                    TextAlignment = TextAlignment.Center,
+                    Margin = new Thickness(12, 32, 12, 12)
+                });
+            }
+
+            // Reuse the existing controls so regrouping never restarts a quota request or loses its result.
+            var mode = GroupByDate.IsChecked == true ? ProfileGrouping.CreatedOn :
+                GroupByTag.IsChecked == true ? ProfileGrouping.Tag : ProfileGrouping.None;
+            foreach (var group in _catalog.Group(_profiles.Select(p => p.Target), mode))
+            {
+                if (group.Title != null)
+                {
+                    var selector = new CheckBox
+                    {
+                        Content = new TextBlock
+                        {
+                            Text = $"{group.Title}  ·  {group.Targets.Count}",
+                            TextTrimming = TextTrimming.CharacterEllipsis
+                        },
+                        ToolTip = $"Chọn hoặc bỏ chọn nhóm {group.Title}",
+                        Foreground = Brushes.LightSkyBlue,
+                        FontWeight = FontWeights.SemiBold,
+                        Margin = new Thickness(13, 6, 0, 8)
+                    };
+                    selector.Click += (_, _) => ToggleSelection(group.Targets);
+                    _groupSelectors.Add((selector, group.Targets));
+                    ProfilesContainer.Children.Add(selector);
                 }
-            };
-            Grid.SetColumn(letterBorder, 0);
-            grid.Children.Add(letterBorder);
-
-            // Email + plan chip, then Gemini line, Claude/GPT line, reset timeline
-            var infoPanel = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-
-            var titleRow = new StackPanel { Orientation = Orientation.Horizontal };
-            titleRow.Children.Add(new TextBlock
-            {
-                Text = entry.Email,
-                FontSize = 12,
-                FontWeight = FontWeights.SemiBold,
-                Foreground = entry.Verified ? Brushes.White : BrushFromHex("#FCD34D"),
-                TextTrimming = TextTrimming.CharacterEllipsis,
-                MaxWidth = 165,
-                VerticalAlignment = VerticalAlignment.Center,
-                ToolTip = entry.Verified ? entry.Email : $"{entry.Email}\nChưa xác minh được với Google (mạng lỗi hoặc phiên hết hạn)."
-            });
-            var planText = new TextBlock { FontSize = 8.5, FontWeight = FontWeights.Bold };
-            var planChip = new Border
-            {
-                CornerRadius = new CornerRadius(4),
-                BorderThickness = new Thickness(1),
-                Padding = new Thickness(4, 0, 4, 1),
-                Margin = new Thickness(5, 0, 0, 0),
-                VerticalAlignment = VerticalAlignment.Center,
-                Visibility = Visibility.Collapsed,
-                Child = planText
-            };
-            titleRow.Children.Add(planChip);
-            infoPanel.Children.Add(titleRow);
-
-            var geminiLine = new TextBlock { FontSize = 10, Margin = new Thickness(0, 2, 0, 0) };
-            geminiLine.Inlines.Add(new Run("Đang kiểm tra...") { Foreground = LabelBrush });
-            var thirdPartyLine = new TextBlock { FontSize = 10, Margin = new Thickness(0, 1, 0, 0), Visibility = Visibility.Collapsed };
-            var resetLine = new TextBlock { FontSize = 9.5, Foreground = SubtleBrush, Margin = new Thickness(0, 1, 0, 0), TextWrapping = TextWrapping.Wrap };
-            infoPanel.Children.Add(geminiLine);
-            infoPanel.Children.Add(thirdPartyLine);
-            infoPanel.Children.Add(resetLine);
-
-            Grid.SetColumn(infoPanel, 1);
-            grid.Children.Add(infoPanel);
-
-            // Active badge or Switch button
-            if (isActive)
-            {
-                var badge = new Border
+                foreach (string target in group.Targets)
                 {
-                    Background = BrushFromHex("#13362B"),
-                    CornerRadius = new CornerRadius(6),
-                    Padding = new Thickness(7, 4, 7, 4),
-                    Margin = new Thickness(4, 0, 2, 0),
-                    VerticalAlignment = VerticalAlignment.Center,
-                    Child = new TextBlock
-                    {
-                        Text = "● ĐANG DÙNG",
-                        FontSize = 9.5,
-                        FontWeight = FontWeights.Bold,
-                        Foreground = GoodBrush
-                    }
-                };
-                Grid.SetColumn(badge, 2);
-                grid.Children.Add(badge);
+                    var card = _cards[target];
+                    card.SetDetails(_catalog.Get(target));
+                    ProfilesContainer.Children.Add(card);
+                }
             }
-            else
-            {
-                var switchBtn = new Button
-                {
-                    Content = "⇄ Đổi sang",
-                    Style = (Style)FindResource("AccentButton"),
-                    Height = 28,
-                    Padding = new Thickness(9, 2, 9, 2),
-                    FontSize = 11,
-                    Margin = new Thickness(4, 0, 2, 0),
-                    VerticalAlignment = VerticalAlignment.Center
-                };
-                switchBtn.Click += async (s, e) =>
-                {
-                    if (_isActionBusy) return;
-                    try
-                    {
-                        await SwitchToAccountAsync(entry);
-                    }
-                    catch (Exception ex)
-                    {
-                        ShowErrorStatus($"Lỗi đổi tài khoản: {ex.Message}");
-                    }
-                };
-                Grid.SetColumn(switchBtn, 2);
-                grid.Children.Add(switchBtn);
-            }
+            UpdateSelection();
+        }
 
-            // Export JSON button
-            var exportBtn = new Button
+        internal IEnumerable<ProfileEntry> SelectedProfiles() =>
+            _profiles.Where(p => _cards[p.Target].Selector.IsChecked == true);
+
+        private void SelectAll_Click(object sender, RoutedEventArgs e) => ToggleSelection(_cards.Keys);
+
+        private void ToggleSelection(IReadOnlyCollection<string> targets)
+        {
+            bool select = targets.Any(t => _cards[t].Selector.IsChecked != true);
+            foreach (var target in targets)
+                _cards[target].Selector.IsChecked = select;
+            UpdateSelection();
+        }
+
+        private void UpdateSelection()
+        {
+            static bool? State(int count, int total) => count == 0 ? false : count == total ? true : null;
+
+            int count = SelectedProfiles().Count();
+            SelectAll.IsEnabled = _profiles.Count > 0;
+            SelectAll.IsChecked = State(count, _profiles.Count);
+            foreach (var (selector, targets) in _groupSelectors)
+                selector.IsChecked = State(targets.Count(t => _cards[t].Selector.IsChecked == true), targets.Count);
+
+            TxtProfileCount.Text = $"Đã chọn {count} / {_profiles.Count}";
+            BtnTagSelected.IsEnabled = count > 0;
+            BtnExportSelected.IsEnabled = !_isActionBusy && count > 0;
+            BtnExportSelected.Content = $"Xuất JSON ({count})";
+        }
+
+        private void BtnTagSelected_Click(object sender, RoutedEventArgs e) =>
+            EditProfiles(SelectedProfiles().ToList());
+
+        private void EditProfiles(IReadOnlyList<ProfileEntry> entries)
+        {
+            if (_isActionBusy || entries.Count == 0) return;
+            SetActionBusy(true);
+            try
             {
-                Content = "⤓",
-                ToolTip = "Xuất credential JSON của tài khoản này",
-                Style = (Style)FindResource("WindowCtrlButton"),
-                Width = 24,
-                Height = 24,
-                FontSize = 12,
-                Foreground = LabelBrush,
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            exportBtn.Click += (s, e) =>
+                var tags = _profiles.Select(p => _catalog.Get(p.Target).Tag).OfType<string>()
+                    .Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.CurrentCultureIgnoreCase).ToList();
+                var editor = new ProfileEditor(
+                    entries.Count == 1 ? entries[0].Email : $"{entries.Count} tài khoản đã chọn",
+                    entries.Count == 1 ? _catalog.Get(entries[0].Target) : null, tags) { Owner = this };
+                if (editor.ShowDialog() != true) return;
+                foreach (var entry in entries)
+                    _catalog.Edit(entry.Target, editor.GroupTag, editor.CorrectedDate);
+                ShowGroups();
+                ShowOkStatus($"Đã cập nhật {entries.Count} tài khoản.");
+                SaveCatalog();
+            }
+            finally
             {
-                if (_isActionBusy) return;
+                SetActionBusy(false);
+            }
+        }
+
+        private void SaveCatalog()
+        {
+            try
+            {
+                _catalog.Save();
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                ShowErrorStatus($"Chưa lưu được ngày tạo và nhóm trên máy. {ex.Message}");
+            }
+        }
+
+        private void RememberNewProfile(string target)
+        {
+            _catalog.Remember(target, DateOnly.FromDateTime(DateTime.Today));
+            SaveCatalog();
+        }
+
+        private ProfileCard BuildCard(ProfileEntry entry, bool selected)
+        {
+            var card = new ProfileCard();
+            bool isActive = IsLiveAccount(entry);
+            var badge = GetAvatarBadge(entry.Email, isActive);
+            card.Avatar.Background = badge.bg;
+            card.Avatar.BorderBrush = badge.border;
+            card.Initials.Foreground = badge.fg;
+            card.Initials.Text = badge.label;
+            card.Email.Text = entry.Email;
+            card.Email.ToolTip = entry.Verified ? entry.Email :
+                $"{entry.Email}\nChưa xác minh được với Google (mạng lỗi hoặc phiên hết hạn).";
+            if (!entry.Verified) card.Email.Foreground = BrushFromHex("#FCD34D");
+            card.Selector.IsChecked = selected;
+            card.Selector.ToolTip = $"Chọn {entry.Email}";
+            card.Selector.Click += (_, _) => UpdateSelection();
+            card.EditButton.Click += (_, _) => EditProfiles([entry]);
+            card.ActiveBadge.Visibility = isActive ? Visibility.Visible : Visibility.Collapsed;
+            card.SwitchButton.Visibility = isActive ? Visibility.Collapsed : Visibility.Visible;
+            card.SwitchButton.Click += async (_, _) =>
+            {
                 try
                 {
-                    ExportSingle(entry);
+                    await SwitchToAccountAsync(entry);
                 }
                 catch (Exception ex)
                 {
-                    ShowErrorStatus($"Lỗi xuất JSON: {ex.Message}");
+                    ShowErrorStatus($"Lỗi đổi tài khoản: {ex.Message}");
                 }
             };
-            Grid.SetColumn(exportBtn, 3);
-            grid.Children.Add(exportBtn);
-
-            // Delete button
-            var delBtn = new Button
-            {
-                Content = "✕",
-                ToolTip = "Xóa tài khoản này khỏi danh sách",
-                Style = (Style)FindResource("WindowCtrlButton"),
-                Width = 24,
-                Height = 24,
-                FontSize = 11,
-                Foreground = LabelBrush,
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            delBtn.Click += async (s, e) =>
+            card.ExportButton.Click += (_, _) => ExportProfiles([entry]);
+            card.DeleteButton.Click += async (_, _) =>
             {
                 if (_isActionBusy) return;
                 var answer = MessageBox.Show(this,
@@ -950,10 +936,16 @@ namespace app
                 SetActionBusy(true);
                 try
                 {
-                    WinCredNative.Delete(entry.Target);
+                    if (!WinCredNative.Delete(entry.Target))
+                    {
+                        ShowErrorStatus($"Không xóa được {entry.Email} khỏi Windows Credential Manager.");
+                        return;
+                    }
                     _snapshotCache.TryRemove(entry.Email, out _);
                     TxtStatus.Text = $"Đã xóa {entry.Email}";
                     TxtStatus.Foreground = Brushes.Salmon;
+                    _catalog.Remove(entry.Target);
+                    SaveCatalog();
                     await RefreshAllAsync(false);
                 }
                 catch (Exception ex)
@@ -965,21 +957,7 @@ namespace app
                     SetActionBusy(false);
                 }
             };
-            Grid.SetColumn(delBtn, 4);
-            grid.Children.Add(delBtn);
-
-            card.Child = grid;
-            ProfilesContainer.Children.Add(card);
-
-            return new CardView
-            {
-                Entry = entry,
-                GeminiLine = geminiLine,
-                ThirdPartyLine = thirdPartyLine,
-                ResetLine = resetLine,
-                PlanChip = planChip,
-                PlanText = planText
-            };
+            return card;
         }
 
         private static uint ComputeDeterministicHash(string text)
@@ -1072,33 +1050,26 @@ namespace app
             SetActionBusy(true);
             try
             {
-                string? cur = WinCredNative.Read(ActiveTarget);
-                if (string.IsNullOrEmpty(cur))
-                {
-                    ShowErrorStatus("Lỗi: Không tìm thấy session đăng nhập hiện tại!");
-                    return;
-                }
-
                 TxtStatus.Text = "Đang xác minh tài khoản với Google...";
                 TxtStatus.Foreground = Brushes.SkyBlue;
 
-                // Always ask Google: the email stored in the live session can be stale.
-                string? email = await _google.VerifyEmailAsync(ActiveTarget, cur);
-                if (email == null)
-                {
-                    ShowErrorStatus("Lỗi: Không xác minh được tài khoản với Google (kiểm tra mạng hoặc đăng nhập lại Antigravity).");
-                    return;
-                }
-
+                var live = LiveCredential.Read();
+                var (email, profile) = await live.PrepareBackupAsync(_google.VerifyEmailAsync, LiveCredential.Read);
                 string targetName = GoogleAccountService.ProfileTargetFor(email);
-                if (WinCredNative.Write(targetName, CredUser, GoogleAccountService.WithEmail(cur, email), out int win32Err))
-                {
-                    ShowOkStatus($"✓ Đã lưu tài khoản {email} vào danh sách!");
-                    await RefreshAllAsync(true);
-                }
-                else
+                if (!WinCredNative.Write(targetName, CredUser, profile, out int win32Err))
                 {
                     ShowErrorStatus($"Lỗi: Không thể ghi vào Windows Credential (Win32={win32Err})");
+                    return;
+                }
+                ShowOkStatus($"✓ Đã lưu tài khoản {email} vào danh sách!");
+                RememberNewProfile(targetName);
+                try
+                {
+                    await RefreshAllAsync(true);
+                }
+                catch (Exception ex)
+                {
+                    ShowErrorStatus($"Đã lưu {email} nhưng chưa làm mới được danh sách. {ex.Message}");
                 }
             }
             catch (Exception ex)
@@ -1120,17 +1091,20 @@ namespace app
                 TxtStatus.Text = $"Đang chuyển sang {entry.Email}...";
                 TxtStatus.Foreground = Brushes.SkyBlue;
 
-                // 1. Back up the live session into its own slot first. Only when Google (or an identical saved
-                //    session) confirms whose it is, so a stale email can never overwrite another account's slot.
-                string? curBlob = WinCredNative.Read(ActiveTarget);
-                if (!string.IsNullOrEmpty(curBlob))
+                // 1. Never overwrite a live session if its backup failed.
+                var live = LiveCredential.Read();
+                if (live.Blob != null)
                 {
-                    string? curRt = GoogleAccountService.ParseBlob(curBlob).RefreshToken;
-                    string? curEmail = await _google.VerifyEmailAsync(ActiveTarget, curBlob)
-                        ?? _profiles.FirstOrDefault(p => p.Verified && curRt != null && p.RefreshToken == curRt)?.Email;
-                    if (curEmail != null && !curEmail.Equals(entry.Email, StringComparison.OrdinalIgnoreCase))
+                    var (curEmail, backup) = await live.PrepareBackupAsync(_google.VerifyEmailAsync, LiveCredential.Read);
+                    if (!curEmail.Equals(entry.Email, StringComparison.OrdinalIgnoreCase))
                     {
-                        WinCredNative.Write(GoogleAccountService.ProfileTargetFor(curEmail), CredUser, GoogleAccountService.WithEmail(curBlob, curEmail), out _);
+                        string savedTarget = GoogleAccountService.ProfileTargetFor(curEmail);
+                        if (!WinCredNative.Write(savedTarget, CredUser, backup, out int backupError))
+                        {
+                            ShowErrorStatus($"Không thể sao lưu phiên hiện tại (Win32={backupError}). Chưa đổi tài khoản.");
+                            return;
+                        }
+                        RememberNewProfile(savedTarget);
                     }
                 }
 
@@ -1143,17 +1117,24 @@ namespace app
                 }
 
                 var (accessToken, freshBlob, needsLogin) = await _google.GetAccessTokenAsync(entry.Target, targetBlob);
-                if (accessToken == null && needsLogin)
+                if (accessToken == null)
                 {
-                    ShowErrorStatus($"Phiên của {entry.Email} đã hết hạn — đăng nhập lại tài khoản này trong Antigravity rồi bấm Lưu.");
+                    ShowErrorStatus(needsLogin || !_google.CanRefresh
+                        ? $"Phiên của {entry.Email} đã hết hạn — đăng nhập lại tài khoản này trong Antigravity rồi bấm Lưu."
+                        : "Không làm mới được phiên đích. Kiểm tra mạng rồi thử lại.");
                     return;
                 }
-                targetBlob = GoogleAccountService.WithEmail(freshBlob, entry.Email);
+                targetBlob = live.PrepareForSwitch(freshBlob, entry.Email);
 
-                // 3. Make it the live Antigravity session
-                if (!WinCredNative.Write(ActiveTarget, CredUser, targetBlob, out int win32Err))
+                // 3. Write only to the same entry we backed up, even if migration happened mid-switch.
+                if (!live.SameSession(LiveCredential.Read()))
                 {
-                    ShowErrorStatus($"Lỗi: Không thể cập nhật session gemini:antigravity (Win32={win32Err})");
+                    ShowErrorStatus("Phiên Antigravity đã thay đổi. Hãy thử lại.");
+                    return;
+                }
+                if (!WinCredNative.Write(live.Target, live.UserName, targetBlob, out int win32Err))
+                {
+                    ShowErrorStatus($"Lỗi: Không thể cập nhật phiên Antigravity (Win32={win32Err})");
                     return;
                 }
 
@@ -1176,7 +1157,11 @@ namespace app
                 // Wait for Antigravity Electron to restart language_server and reconnect
                 await Task.Delay(2500);
                 await RefreshAllAsync(true);
-                ShowOkStatus($"✓ Đang chạy trên {entry.Email}");
+                if (_active is { Trusted: true } && _active.Target == live.Target &&
+                    string.Equals(_active.Email, entry.Email, StringComparison.OrdinalIgnoreCase))
+                    ShowOkStatus($"✓ Đang chạy trên {entry.Email}");
+                else
+                    ShowErrorStatus("Chưa xác nhận được phiên mới. Hãy làm mới để kiểm tra lại.");
             }
             finally
             {
@@ -1212,7 +1197,7 @@ namespace app
 
         #region Export
 
-        /// <summary>Format picker (backup vs email/refresh_token/proxy_url list). Null when cancelled.</summary>
+        /// <summary>Format picker for the requested profiles. Null when cancelled.</summary>
         private ExportDialog? AskExportOptions(string subtitle)
         {
             var dlg = new ExportDialog(subtitle) { Owner = this };
@@ -1223,7 +1208,7 @@ namespace app
         {
             var dlg = new SaveFileDialog
             {
-                Title = "Lưu credential JSON",
+                Title = "Lưu tài khoản dưới dạng JSON",
                 Filter = "JSON (*.json)|*.json",
                 DefaultExt = ".json",
                 AddExtension = true,
@@ -1257,25 +1242,20 @@ namespace app
                 IsLiveAccount(entry),
                 _snapshotCache.TryGetValue(entry.Email, out var cached) ? cached.Snapshot.Plan : null);
 
-        /// <summary>Asks for the format and the file, then writes it. <paramref name="nameStem"/> is the email or null for "all".</summary>
-        private void RunExport(IReadOnlyList<ExportItem> items, string? nameStem)
+        private void RunExport(IReadOnlyList<ProfileEntry> entries)
         {
-            if (items.Count == 0)
-            {
-                ShowErrorStatus("Chưa có tài khoản nào để xuất.");
-                return;
-            }
-
-            string subtitle = items.Count == 1 ? items[0].Email : $"{items.Count} tài khoản";
+            bool single = entries.Count == 1;
+            string subtitle = single ? entries[0].Email : $"{entries.Count} tài khoản đã chọn";
             var options = AskExportOptions(subtitle);
             if (options == null) return;
 
+            var items = entries.Select(ToExportItem).ToList();
             string stamp = DateTime.Now.ToString("yyyyMMdd-HHmm", CultureInfo.InvariantCulture);
-            string stem = nameStem == null ? string.Empty : "-" + SafeFileName(nameStem);
+            string stem = single ? "-" + SafeFileName(entries[0].Email) : string.Empty;
 
             if (options.Format == ExportFormat.TokenList)
             {
-                var (json, count, skipped) = CredentialExport.BuildTokenList(items, options.ProxyUrl);
+                var (json, count, skipped) = CredentialExport.BuildTokenList(items);
                 if (count == 0)
                 {
                     ShowErrorStatus("Không có refresh token nào để xuất (" + string.Join(", ", skipped) + ").");
@@ -1287,15 +1267,14 @@ namespace app
 
                 WriteJsonFile(listPath, json);
                 string note = skipped.Count > 0 ? $" — bỏ qua {skipped.Count} tài khoản thiếu refresh token: {string.Join(", ", skipped)}" : string.Empty;
-                string proxyNote = string.IsNullOrEmpty(options.ProxyUrl) ? "proxy trống" : "proxy " + options.ProxyUrl;
-                ShowOkStatus($"✓ Đã xuất {count} tài khoản ({proxyNote}) → {Path.GetFileName(listPath)}{note}");
+                ShowOkStatus($"✓ Đã xuất {count} tài khoản → {Path.GetFileName(listPath)}{note}");
                 return;
             }
 
-            string backupJson = nameStem != null && items.Count == 1
+            string backupJson = single
                 ? CredentialExport.BuildSingleBackup(items[0])
                 : CredentialExport.BuildBackup(items);
-            string? path = AskSavePath(nameStem != null
+            string? path = AskSavePath(single
                 ? $"antigravity{stem}-{stamp}.json"
                 : $"antigravity-credentials-{stamp}.json");
             if (path == null) return;
@@ -1306,32 +1285,24 @@ namespace app
                 : $"✓ Đã xuất {items.Count} tài khoản → {Path.GetFileName(path)}");
         }
 
-        /// <summary>Exports one account (card ⤓ button).</summary>
-        private void ExportSingle(ProfileEntry entry)
-        {
-            RunExport(new[] { ToExportItem(entry) }, entry.Email);
-        }
+        private void BtnExportSelected_Click(object sender, RoutedEventArgs e) =>
+            ExportProfiles(SelectedProfiles().ToList());
 
-        private void BtnExportAll_Click(object sender, RoutedEventArgs e)
+        private void ExportProfiles(IReadOnlyList<ProfileEntry> entries)
         {
-            if (_isActionBusy) return;
+            if (_isActionBusy || entries.Count == 0) return;
+            SetActionBusy(true);
             try
             {
-                var items = _profiles.Select(ToExportItem).ToList();
-
-                // Include the live session too when it has not been saved yet.
-                if (_active is { Trusted: true, Email: { } liveEmail } live &&
-                    !items.Any(i => string.Equals(i.Email, liveEmail, StringComparison.OrdinalIgnoreCase)))
-                {
-                    PlanInfo? plan = _snapshotCache.TryGetValue(liveEmail, out var cached) ? cached.Snapshot.Plan : null;
-                    items.Add(new ExportItem(liveEmail, ActiveTarget, live.Blob, true, plan));
-                }
-
-                RunExport(items, null);
+                RunExport(entries);
             }
             catch (Exception ex)
             {
                 ShowErrorStatus($"Lỗi xuất JSON: {ex.Message}");
+            }
+            finally
+            {
+                SetActionBusy(false);
             }
         }
 
