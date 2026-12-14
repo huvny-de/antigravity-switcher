@@ -10,13 +10,23 @@ namespace app
 {
     public sealed record SessionTokens(string? AccessToken, string? RefreshToken, DateTime? ExpiryUtc, string? StoredEmail);
 
-    public enum SnapshotStatus { Ok, NeedsLogin, Failed, RefreshUnavailable }
+    public enum SnapshotStatus { Ok, NeedsLogin, Failed, RefreshUnavailable, ProxyBlocked }
+
+    // Keep credentials out of generated record ToString() output.
+    internal sealed class SessionCheck(SnapshotStatus status, string blob, string? email = null)
+    {
+        public SnapshotStatus Status { get; } = status;
+        public string Blob { get; } = blob;
+        public string? Email { get; } = email;
+        public bool CanRetry => Status is SnapshotStatus.NeedsLogin or SnapshotStatus.RefreshUnavailable;
+    }
 
     public sealed record SnapshotResult(SnapshotStatus Status, AccountSnapshot? Snapshot)
     {
         public static readonly SnapshotResult NeedsLogin = new(SnapshotStatus.NeedsLogin, null);
         public static readonly SnapshotResult Failed = new(SnapshotStatus.Failed, null);
         public static readonly SnapshotResult RefreshUnavailable = new(SnapshotStatus.RefreshUnavailable, null);
+        public static readonly SnapshotResult ProxyBlocked = new(SnapshotStatus.ProxyBlocked, null);
     }
 
     /// <summary>
@@ -40,7 +50,8 @@ namespace app
         private readonly ConcurrentDictionary<string, string> _verifiedEmailByRefreshToken = new();
         private readonly ConcurrentDictionary<string, TokenGrant> _grantByRefreshToken = new();
         private readonly ConcurrentDictionary<string, SemaphoreSlim> _refreshGates = new();
-        private readonly HttpClient _tokenClient;
+        private readonly HttpClient _client;
+        private readonly bool _proxied;
 
         internal const string ClientIdVariable = "ANTIGRAVITY_SWITCHER_CLIENT_ID";
         internal const string ClientSecretVariable = "ANTIGRAVITY_SWITCHER_CLIENT_SECRET";
@@ -50,9 +61,10 @@ namespace app
         public GoogleAccountService() : this(Http, Environment.GetEnvironmentVariable(ClientIdVariable),
             Environment.GetEnvironmentVariable(ClientSecretVariable)) { }
 
-        internal GoogleAccountService(HttpClient tokenClient, string? clientId, string? clientSecret)
+        internal GoogleAccountService(HttpClient tokenClient, string? clientId, string? clientSecret, bool proxied = false)
         {
-            _tokenClient = tokenClient;
+            _client = tokenClient;
+            _proxied = proxied;
             _clientId = clientId;
             _clientSecret = clientSecret;
         }
@@ -190,12 +202,14 @@ namespace app
         /// <paramref name="rejectedToken"/> (401). AccessToken is null when the session cannot be used;
         /// NeedsLogin tells whether Google rejected the refresh token itself.
         /// </summary>
-        public async Task<(string? AccessToken, string Blob, bool NeedsLogin)> GetAccessTokenAsync(string target, string blob, string? rejectedToken = null)
+        public async Task<(string? AccessToken, string Blob, bool NeedsLogin)> GetAccessTokenAsync(string target, string blob, string? rejectedToken = null, bool persist = true)
         {
             var t = ParseBlob(blob);
             bool Usable(string? token, DateTime? expiryUtc) => IsFresh(token, expiryUtc) && token != rejectedToken;
 
-            if (Usable(t.AccessToken, t.ExpiryUtc)) return (t.AccessToken, blob, false);
+            if (Usable(t.AccessToken, t.ExpiryUtc) ||
+                (!CanRefresh && t.AccessToken != null && t.AccessToken != rejectedToken && t.ExpiryUtc > DateTime.UtcNow))
+                return (t.AccessToken, blob, false);
             if (t.RefreshToken == null) return (null, blob, true);
             if (!CanRefresh) return (null, blob, false);
 
@@ -231,7 +245,7 @@ namespace app
 
                 string updated = ApplyGrant(blob, grant);
                 // A manual save can replace the slot while the refresh request is in flight.
-                if (IsProfileTarget(target) && WinCredNative.Read(target) == blob)
+                if (persist && IsProfileTarget(target) && WinCredNative.Read(target) == blob)
                 {
                     WinCredNative.Write(target, CredentialUserName, updated, out _);
                 }
@@ -271,7 +285,7 @@ namespace app
                     ["refresh_token"] = refreshToken,
                     ["grant_type"] = "refresh_token"
                 });
-                using var res = await _tokenClient.PostAsync("https://oauth2.googleapis.com/token", content);
+                using var res = await _client.PostAsync("https://oauth2.googleapis.com/token", content);
                 string json = await res.Content.ReadAsStringAsync();
                 using var doc = JsonDocument.Parse(json);
                 var root = doc.RootElement;
@@ -279,7 +293,7 @@ namespace app
                 if (!res.IsSuccessStatusCode)
                 {
                     // invalid_grant = refresh token revoked/expired -> user must sign in again.
-                    return (null, GetString(root, "error") == "invalid_grant");
+                    return (null, res.StatusCode == HttpStatusCode.BadRequest && GetString(root, "error") == "invalid_grant");
                 }
 
                 string? at = GetString(root, "access_token");
@@ -292,6 +306,10 @@ namespace app
                     GetString(root, "refresh_token"),
                     ExtractEmailFromIdToken(GetString(root, "id_token"))), false);
             }
+            catch (Exception ex) when (_proxied && ex is HttpRequestException or OperationCanceledException)
+            {
+                throw new ProxyFailure();
+            }
             catch
             {
                 return (null, false);
@@ -302,51 +320,44 @@ namespace app
 
         #region Identity
 
-        /// <summary>
-        /// Asks Google which account a stored session belongs to (cached per refresh token for this app run).
-        /// Never trusts <c>id_token_email</c> in the blob: it can be stale after Antigravity signs into another account.
-        /// </summary>
-        public async Task<string?> VerifyEmailAsync(string target, string blob)
+        // An explicit switch or backup always asks Google. Cached identity alone says nothing
+        // about whether this access token still works. Never persist a candidate before matching it.
+        internal Task<SessionCheck> CheckSessionAsync(string target, string blob) =>
+            CheckIdentityAsync(target, blob, useCache: false);
+
+        public async Task<string?> VerifyEmailAsync(string target, string blob) =>
+            (await CheckIdentityAsync(target, blob, useCache: true)).Email;
+
+        internal async Task<SessionCheck> CheckIdentityAsync(string target, string blob, bool useCache)
         {
-            var t = ParseBlob(blob);
-            if (t.RefreshToken != null && _verifiedEmailByRefreshToken.TryGetValue(t.RefreshToken, out var cachedEmail))
+            string? rejected = null;
+            for (int attempt = 0; attempt < 2; attempt++)
             {
-                return cachedEmail;
-            }
+                var (access, updated, invalid) = await GetAccessTokenAsync(target, blob, rejected, persist: false);
+                blob = updated;
+                if (access == null)
+                    return new SessionCheck(invalid ? SnapshotStatus.NeedsLogin :
+                        CanRefresh ? SnapshotStatus.Failed : SnapshotStatus.RefreshUnavailable, blob);
 
-            var (at, updatedBlob, _) = await GetAccessTokenAsync(target, blob);
-            if (at == null) return null;
+                if (useCache && CachedVerifiedEmail(blob) is { } granted)
+                    return new SessionCheck(SnapshotStatus.Ok, blob, granted);
 
-            // A token refresh may already have revealed the email through its id_token.
-            if (t.RefreshToken != null && _verifiedEmailByRefreshToken.TryGetValue(t.RefreshToken, out cachedEmail))
-            {
-                return cachedEmail;
-            }
-
-            var (email, unauthorized) = await FetchUserInfoEmailAsync(at);
-            if (email == null && unauthorized)
-            {
-                (at, _, _) = await GetAccessTokenAsync(target, updatedBlob, rejectedToken: at);
-                if (at != null)
+                var (email, unauthorized) = await FetchUserInfoEmailAsync(access);
+                if (email != null)
                 {
-                    if (t.RefreshToken != null && _verifiedEmailByRefreshToken.TryGetValue(t.RefreshToken, out cachedEmail))
-                    {
-                        return cachedEmail;
-                    }
-                    (email, _) = await FetchUserInfoEmailAsync(at);
+                    if (ParseBlob(blob).RefreshToken is { } refresh)
+                        _verifiedEmailByRefreshToken[refresh] = email;
+                    return new SessionCheck(SnapshotStatus.Ok, blob, email);
                 }
+                if (!unauthorized) return new SessionCheck(SnapshotStatus.Failed, blob);
+                rejected = access;
             }
-
-            if (email != null && t.RefreshToken != null)
-            {
-                _verifiedEmailByRefreshToken[t.RefreshToken] = email;
-            }
-            return email;
+            return new SessionCheck(SnapshotStatus.NeedsLogin, blob);
         }
 
-        private static async Task<(string? Email, bool Unauthorized)> FetchUserInfoEmailAsync(string accessToken)
+        private async Task<(string? Email, bool Unauthorized)> FetchUserInfoEmailAsync(string accessToken)
         {
-            bool unauthorized = false;
+            int unauthorized = 0;
             foreach (string url in new[]
             {
                 "https://www.googleapis.com/oauth2/v2/userinfo",
@@ -357,10 +368,10 @@ namespace app
                 {
                     using var req = new HttpRequestMessage(HttpMethod.Get, url);
                     req.Headers.TryAddWithoutValidation("Authorization", $"Bearer {accessToken}");
-                    using var res = await Http.SendAsync(req);
+                    using var res = await _client.SendAsync(req);
                     if (res.StatusCode == HttpStatusCode.Unauthorized)
                     {
-                        unauthorized = true;
+                        unauthorized++;
                         continue;
                     }
                     if (!res.IsSuccessStatusCode) continue;
@@ -369,9 +380,13 @@ namespace app
                     var email = GetString(doc.RootElement, "email");
                     if (!string.IsNullOrWhiteSpace(email)) return (email, false);
                 }
+                catch (Exception ex) when (_proxied && ex is HttpRequestException or OperationCanceledException)
+                {
+                    throw new ProxyFailure();
+                }
                 catch { }
             }
-            return (null, unauthorized);
+            return (null, unauthorized == 2);
         }
 
         #endregion
@@ -396,7 +411,7 @@ namespace app
             return result;
         }
 
-        private static async Task<(SnapshotResult Result, bool Unauthorized)> QueryAsync(string accessToken, string endpoint, string userAgent)
+        private async Task<(SnapshotResult Result, bool Unauthorized)> QueryAsync(string accessToken, string endpoint, string userAgent)
         {
             var summaryTask = PostAsync(accessToken, userAgent, $"{endpoint}/v1internal:retrieveUserQuotaSummary", "{}", QuotaParser.ParseSummary);
             var modelsTask = PostAsync(accessToken, userAgent, $"{endpoint}/v1internal:retrieveUserQuota", "{}", QuotaParser.ParsePerModel);
@@ -444,7 +459,7 @@ namespace app
             return (new SnapshotResult(SnapshotStatus.Ok, new AccountSnapshot(gemini, thirdParty, plan.Value.Plan)), false);
         }
 
-        private static async Task<(bool Ok, T? Value, HttpStatusCode? Status)> PostAsync<T>(
+        private async Task<(bool Ok, T? Value, HttpStatusCode? Status)> PostAsync<T>(
             string accessToken, string userAgent, string url, string body, Func<JsonElement, T> parse)
         {
             try
@@ -456,11 +471,15 @@ namespace app
                 req.Headers.TryAddWithoutValidation("Authorization", $"Bearer {accessToken}");
                 req.Headers.TryAddWithoutValidation("User-Agent", userAgent);
 
-                using var res = await Http.SendAsync(req);
+                using var res = await _client.SendAsync(req);
                 if (!res.IsSuccessStatusCode) return (false, default, res.StatusCode);
 
                 using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
                 return (true, parse(doc.RootElement), res.StatusCode);
+            }
+            catch (Exception ex) when (_proxied && ex is HttpRequestException or OperationCanceledException)
+            {
+                throw new ProxyFailure();
             }
             catch
             {

@@ -2,37 +2,50 @@
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              Focusable="False" Margin="0,0,0,6">
-    <Border BorderThickness="1" CornerRadius="10" Padding="12,9,9,9">
+    <Border x:Name="Frame" BorderThickness="1" CornerRadius="10" Padding="12,9,9,9">
         <Border.Style>
             <Style TargetType="Border">
-                <Setter Property="Background" Value="#181D2B"/>
-                <Setter Property="BorderBrush" Value="#25FFFFFF"/>
+                <Setter Property="Background" Value="#181D2A"/>
+                <Setter Property="BorderBrush" Value="#282F42"/>
                 <Style.Triggers>
+                    <Trigger Property="IsMouseOver" Value="True">
+                        <Setter Property="Background" Value="#202638"/>
+                        <Setter Property="BorderBrush" Value="#434A68"/>
+                    </Trigger>
                     <DataTrigger Binding="{Binding Visibility, ElementName=ActiveBadge}" Value="Visible">
-                        <Setter Property="Background" Value="#162921"/>
-                        <Setter Property="BorderBrush" Value="#237754"/>
+                        <Setter Property="Background" Value="#142B2C"/>
+                        <Setter Property="BorderBrush" Value="#2F6D65"/>
                     </DataTrigger>
                     <DataTrigger Binding="{Binding IsChecked, ElementName=Selector}" Value="True">
-                        <Setter Property="Background" Value="#192B48"/>
-                        <Setter Property="BorderBrush" Value="#478AE6"/>
+                        <Setter Property="Background" Value="#282643"/>
+                        <Setter Property="BorderBrush" Value="#8977E6"/>
                     </DataTrigger>
                 </Style.Triggers>
             </Style>
         </Border.Style>
         <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="28"/>
+                <ColumnDefinition Width="54"/>
                 <ColumnDefinition Width="44"/>
                 <ColumnDefinition Width="10*"/>
-                <ColumnDefinition Width="12*" MinWidth="200"/>
+                <ColumnDefinition x:Name="DetailsColumn" Width="0"/>
+                <ColumnDefinition Width="11*" MinWidth="180"/>
                 <ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
-            <CheckBox x:Name="Selector" VerticalAlignment="Center" HorizontalAlignment="Left"/>
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <CheckBox x:Name="Selector" VerticalAlignment="Center"/>
+                <Button x:Name="FavoriteButton" Style="{StaticResource WindowCtrlButton}" Margin="3,0,0,0"
+                        FontFamily="Segoe UI Symbol" FontSize="17" FontWeight="Normal"/>
+            </StackPanel>
             <Border Grid.Column="1" x:Name="Avatar" Width="34" Height="34" CornerRadius="17"
                     HorizontalAlignment="Left" VerticalAlignment="Center" BorderThickness="1">
                 <TextBlock x:Name="Initials" FontSize="12" FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
             </Border>
-            <StackPanel Grid.Column="2" VerticalAlignment="Center" Margin="0,0,12,0">
+            <StackPanel x:Name="AccountInfo" Grid.Column="2" VerticalAlignment="Center" Margin="0,0,12,0">
                 <DockPanel HorizontalAlignment="Left">
                     <Border x:Name="PlanChip" DockPanel.Dock="Right" CornerRadius="4" BorderThickness="1" Padding="4,0,4,1"
                             Margin="6,0,0,0" VerticalAlignment="Center" Visibility="Collapsed">
@@ -59,24 +72,80 @@
                         <TextBlock x:Name="TagName" FontSize="11" TextTrimming="CharacterEllipsis"/>
                     </DockPanel>
                 </Button>
+                <StackPanel x:Name="DetailsPanel" VerticalAlignment="Center">
+                    <TextBlock x:Name="NoteLine" Visibility="Collapsed" FontSize="11.5" Margin="0,3,0,0"
+                               Foreground="#CBD5E1" TextTrimming="CharacterEllipsis"/>
+                    <DockPanel x:Name="TestSummary" Visibility="Collapsed" Margin="0,3,0,0">
+                        <Border x:Name="TestErrorBadge" Visibility="Collapsed" Background="#492634" BorderBrush="#824050"
+                                BorderThickness="1" CornerRadius="4" Padding="5,0" Margin="0,0,6,0">
+                            <TextBlock Text="TEST LỖI" FontSize="10" FontWeight="Bold" Foreground="#FFB4BF"/>
+                        </Border>
+                        <TextBlock x:Name="TestLine" FontSize="11" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                    </DockPanel>
+                </StackPanel>
             </StackPanel>
-            <StackPanel Grid.Column="3" VerticalAlignment="Center" Margin="0,0,10,0">
-                <TextBlock x:Name="GeminiLine" FontSize="11.5" TextWrapping="Wrap" Foreground="#94A3B8" Text="Đang kiểm tra…"/>
-                <TextBlock x:Name="ThirdPartyLine" FontSize="11.5" TextWrapping="Wrap" Margin="0,1,0,0" Visibility="Collapsed"/>
+            <Border x:Name="WideDetails" Grid.Column="3" Margin="0,0,12,0"/>
+            <StackPanel Grid.Column="4" VerticalAlignment="Center" Margin="0,0,10,0">
+                <WrapPanel x:Name="QuotaLines" Orientation="Vertical">
+                    <TextBlock x:Name="GeminiLine" FontSize="11.5" TextWrapping="Wrap" Foreground="#94A3B8" Text="Đang kiểm tra…"/>
+                    <TextBlock x:Name="ThirdPartyLine" FontSize="11.5" TextWrapping="Wrap" Margin="0,1,0,0" Visibility="Collapsed"/>
+                </WrapPanel>
                 <TextBlock x:Name="ResetLine" FontSize="10.5" Foreground="#9DADC2" TextWrapping="Wrap" Margin="0,2,0,0"/>
             </StackPanel>
-            <StackPanel Grid.Column="4" Orientation="Horizontal" VerticalAlignment="Center">
+            <StackPanel Grid.Column="5" Orientation="Horizontal" VerticalAlignment="Center">
                 <Grid Width="96" Margin="0,0,6,0">
-                    <Border x:Name="ActiveBadge" Background="#133B30" CornerRadius="6" Padding="5,7" Visibility="Collapsed">
-                        <TextBlock Text="●  ĐANG DÙNG" FontSize="10" FontWeight="Bold" Foreground="#34D399" HorizontalAlignment="Center"/>
-                    </Border>
-                    <Button x:Name="SwitchButton" Content="⇄  Đổi sang" Style="{StaticResource AccentButton}" Padding="8,6"/>
+                    <Grid x:Name="NormalAction">
+                        <Border x:Name="ActiveBadge" Background="#133B30" CornerRadius="6" Padding="5,7" Visibility="Collapsed">
+                            <TextBlock Text="●  ĐANG DÙNG" FontSize="10" FontWeight="Bold" Foreground="#34D399" HorizontalAlignment="Center"/>
+                        </Border>
+                        <Button x:Name="SwitchButton" Style="{StaticResource GlassButton}" Padding="8,6" Height="30"
+                                Background="#312B55" BorderBrush="#50467E" Foreground="#D1C9FF" AutomationProperties.Name="Đổi sang">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="&#xE8AB;" FontFamily="Segoe MDL2 Assets" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                                <TextBlock Text="Đổi sang"/>
+                            </StackPanel>
+                        </Button>
+                    </Grid>
+                    <Button x:Name="RecoverButton" Style="{StaticResource GlassButton}" Padding="5,6" Height="30"
+                            Background="#48331F" BorderBrush="#8B632B" Foreground="#FFDA94" Visibility="Collapsed"
+                            Content="Khôi phục" ToolTip="Kiểm tra phiên đã lưu và bản dự phòng để chuyển sang tài khoản này"/>
                 </Grid>
+                <Button x:Name="SessionButton" Style="{StaticResource GlassButton}" Height="30" Padding="9,4" Margin="0,0,6,0"
+                        Foreground="#D6DDF0" AutomationProperties.Name="Mở phiên">
+                    <StackPanel Orientation="Horizontal">
+                        <Grid>
+                            <TextBlock Text="&#xE8A7;" FontFamily="Segoe MDL2 Assets" VerticalAlignment="Center"/>
+                            <Ellipse x:Name="ProxyDot" Width="6" Height="6" Fill="#5EEAD4" HorizontalAlignment="Left"
+                                     VerticalAlignment="Bottom" Margin="-2,0,0,0" Visibility="Collapsed"/>
+                        </Grid>
+                        <TextBlock x:Name="SessionLabel" Text="Mở phiên" Margin="6,0,0,0"/>
+                    </StackPanel>
+                </Button>
+                <Button x:Name="TestButton" Style="{StaticResource GlassButton}" Height="30" Padding="9,4" Margin="0,0,3,0"
+                        Foreground="#B8DFFF" AutomationProperties.Name="Test model">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE768;" FontSize="10" VerticalAlignment="Center" Margin="0,0,5,0"/>
+                        <TextBlock x:Name="ModelTestLabel" Text="Test"/>
+                    </StackPanel>
+                </Button>
                 <Button x:Name="ExportButton" FontFamily="Segoe MDL2 Assets" Content="&#xE896;" ToolTip="Chỉ xuất tài khoản này"
                         Style="{StaticResource WindowCtrlButton}" Foreground="#B5C7DF"/>
                 <Button x:Name="DeleteButton" FontFamily="Segoe MDL2 Assets" Content="&#xE74D;" ToolTip="Xóa tài khoản khỏi danh sách"
                         Style="{StaticResource WindowCtrlButton}" Foreground="#B5C7DF"/>
             </StackPanel>
+            <DockPanel x:Name="ProxyStrip" Grid.Row="1" Grid.Column="2" Grid.ColumnSpan="4"
+                       Visibility="Collapsed" HorizontalAlignment="Left" Margin="0,4,0,0">
+                <TextBlock x:Name="ProxyStatus" DockPanel.Dock="Right" VerticalAlignment="Center"
+                           FontSize="11" Margin="9,0,0,0" Foreground="#93A6C3"/>
+                <Button x:Name="ProxyTestButton" DockPanel.Dock="Right" Style="{StaticResource GlassButton}"
+                        Content="Test proxy" AutomationProperties.Name="Test proxy" Margin="10,0,0,0"
+                        FontSize="11" Padding="8,2" Background="#153134" BorderBrush="#2D5658" Foreground="#99F6E4"
+                        ToolTip="Kiểm tra HTTPS đến accounts.google.com qua proxy này. Không gửi thông tin đăng nhập hoặc gọi model."/>
+                <TextBlock DockPanel.Dock="Left" Text="&#xE774;" FontFamily="Segoe MDL2 Assets" FontSize="12"
+                           Foreground="#79DACA" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                <TextBlock x:Name="ProxyAddress" FontSize="12" FontFamily="Consolas" Foreground="#A4E5DD"
+                           VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+            </DockPanel>
         </Grid>
     </Border>
 </UserControl>

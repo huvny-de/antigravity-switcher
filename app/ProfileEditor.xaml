@@ -6,7 +6,7 @@
         ShowInTaskbar="False" FontFamily="Segoe UI">
     <Border Background="#141824" BorderBrush="#3B4866" BorderThickness="1" CornerRadius="14" Padding="20">
         <StackPanel>
-            <TextBlock Text="Gán nhóm" FontSize="16" FontWeight="SemiBold" Foreground="White"/>
+            <TextBlock x:Name="Heading" Text="Gán nhóm" FontSize="16" FontWeight="SemiBold" Foreground="White"/>
             <TextBlock x:Name="Subtitle" TextTrimming="CharacterEllipsis" Margin="0,3,0,16" Foreground="#A5B5CB"/>
             <TextBlock Text="Tag / nhóm" FontWeight="SemiBold" Foreground="#E2E8F0" Margin="0,0,0,5"/>
             <ComboBox x:Name="GroupName" IsEditable="True" IsTextSearchEnabled="False" Padding="6,5" FontSize="13"/>
@@ -17,6 +17,14 @@
                 <TextBox x:Name="DateField" Background="#0D1421" BorderBrush="#3B4866" Foreground="White"
                          CaretBrush="White" Padding="6,5" MaxLength="10" FontSize="13"/>
                 <TextBlock x:Name="DateHint" TextWrapping="Wrap" FontSize="11.5" Foreground="#A5B5CB" Margin="0,5,0,0"/>
+            </StackPanel>
+            <StackPanel x:Name="NotePanel" Visibility="Collapsed" Margin="0,14,0,0">
+                <TextBlock Text="Ghi chú" FontWeight="SemiBold" Foreground="#E2E8F0" Margin="0,0,0,5"/>
+                <TextBox x:Name="NoteField" Background="#0D1421" BorderBrush="#3B4866" Foreground="White"
+                         CaretBrush="White" Padding="6,5" TextWrapping="Wrap" MaxLength="240" MinLines="2" MaxLines="5"
+                         VerticalScrollBarVisibility="Auto" FontSize="13"/>
+                <TextBlock Text="Lưu trên máy, tối đa 240 ký tự. Tránh ghi mật khẩu hoặc token."
+                           TextWrapping="Wrap" FontSize="11.5" Foreground="#A5B5CB" Margin="0,5,0,0"/>
             </StackPanel>
             <TextBlock x:Name="Error" TextWrapping="Wrap" Foreground="#FDA4AF" Margin="0,8,0,0"/>
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,10,0,0">

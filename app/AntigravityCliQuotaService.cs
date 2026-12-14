@@ -1,7 +1,5 @@
 using System.ComponentModel;
-using System.Diagnostics;
 using System.IO;
-using System.Text;
 using System.Text.Json;
 
 namespace app
@@ -18,51 +16,18 @@ namespace app
             string? refreshToken = GoogleAccountService.ParseBlob(activeBlob).RefreshToken;
             if (refreshToken == null || !IsCurrentSession(activeTarget, refreshToken)) return null;
 
-            var start = new ProcessStartInfo(cli)
-            {
-                WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardInput = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                StandardOutputEncoding = Encoding.UTF8
-            };
-            foreach (string arg in new[] { "-p", "/usage", "--output-format", "json", "--print-timeout", "8s", "--log-file", "NUL" })
-            {
-                start.ArgumentList.Add(arg);
-            }
-            foreach (string variable in new[] { "GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS",
-                GoogleAccountService.ClientIdVariable, GoogleAccountService.ClientSecretVariable })
-            {
-                start.Environment.Remove(variable);
-            }
-
-            using var process = new Process { StartInfo = start };
+            var command = new AntigravityCli(cli, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             try
             {
-                if (!process.Start()) return null;
-                process.StandardInput.Close();
+                var result = await command.RunAsync(
+                    ["-p", "/usage", "--output-format", "json", "--print-timeout", "8s", "--log-file", "NUL"], timeout.Token);
+                if (result.ExitCode != 0 || !IsCurrentSession(activeTarget, refreshToken)) return null;
 
-                var output = process.StandardOutput.ReadToEndAsync(timeout.Token);
-                var errors = process.StandardError.BaseStream.CopyToAsync(Stream.Null, timeout.Token);
-                await Task.WhenAll(process.WaitForExitAsync(timeout.Token), output, errors);
-                if (process.ExitCode != 0 || !IsCurrentSession(activeTarget, refreshToken)) return null;
-
-                using var response = JsonDocument.Parse(await output);
+                using var response = JsonDocument.Parse(result.Output);
                 return QuotaParser.ParseCliSummary(response.RootElement);
             }
-            catch (OperationCanceledException)
-            {
-                try
-                {
-                    if (!process.HasExited) process.Kill();
-                }
-                catch (Exception ex) when (ex is Win32Exception or InvalidOperationException) { }
-                return null;
-            }
-            catch (Exception ex) when (ex is Win32Exception or IOException or JsonException)
+            catch (Exception ex) when (ex is Win32Exception or IOException or JsonException or OperationCanceledException)
             {
                 return null;
             }

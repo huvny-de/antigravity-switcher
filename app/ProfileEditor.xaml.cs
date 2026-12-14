@@ -7,9 +7,10 @@ internal partial class ProfileEditor : Window
 {
     private readonly string _initialDate;
     public string GroupTag => GroupName.Text.Trim();
+    public string? Note => NotePanel.Visibility == Visibility.Visible ? NoteField.Text : null;
     public DateOnly? CorrectedDate { get; private set; }
 
-    public ProfileEditor(string subtitle, ProfileDetails? single, IEnumerable<string> tags)
+    public ProfileEditor(string subtitle, ProfileDetails? single, IEnumerable<string> tags, bool allowNote = false)
     {
         InitializeComponent();
         Subtitle.Text = subtitle;
@@ -18,6 +19,12 @@ internal partial class ProfileEditor : Window
         _initialDate = single?.CreatedOn != null ? single.DateLabel : "";
         DateField.Text = _initialDate;
         DatePanel.Visibility = single == null ? Visibility.Collapsed : Visibility.Visible;
+        if (allowNote && single != null)
+        {
+            Title = Heading.Text = "Chỉnh sửa tài khoản";
+            NotePanel.Visibility = Visibility.Visible;
+            NoteField.Text = single.Note ?? "";
+        }
         DateHint.Text = single?.Estimated == true
             ? "Hồ sơ cũ dùng ngày ghi gần nhất làm ước tính. Bạn có thể sửa lại ngày lưu đầu tiên."
             : "Ngày lưu tài khoản lần đầu trên máy này.";

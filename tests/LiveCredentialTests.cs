@@ -38,7 +38,7 @@ public class LiveCredentialTests
         {
             Assert.Equal("gemini:antigravity-unified", target);
             Assert.Equal(Unified, blob);
-            return Task.FromResult<string?>(Email);
+            return Task.FromResult(new SessionCheck(SnapshotStatus.Ok, blob, Email));
         }, () => live);
 
         Assert.Equal(Email, email);
@@ -97,7 +97,18 @@ public class LiveCredentialTests
     {
         var live = Resolve(Unified, null);
         await Assert.ThrowsAsync<InvalidOperationException>(() => live.PrepareBackupAsync(
-            (_, _) => Task.FromResult<string?>(null), () => live));
+            (_, blob) => Task.FromResult(new SessionCheck(SnapshotStatus.Failed, blob)), () => live));
+    }
+
+    [Fact]
+    public async Task AddAccountChecksTheVerifiedLiveIdentityAgainstTheRequestedEmail()
+    {
+        var live = Resolve(Unified, null);
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            live.PrepareBackupAsync(Verify, () => live, "stale@example.test"));
+        var (email, profile) = await live.PrepareBackupAsync(Verify, () => live, Email.ToUpperInvariant());
+        Assert.Equal(Email, email);
+        Assert.Equal(Email, GoogleAccountService.ParseBlob(profile).StoredEmail);
     }
 
     [Fact]
@@ -196,5 +207,6 @@ public class LiveCredentialTests
         Assert.True(doc.RootElement.GetProperty("unified").GetBoolean());
     }
 
-    private static Task<string?> Verify(string target, string blob) => Task.FromResult<string?>(Email);
+    private static Task<SessionCheck> Verify(string target, string blob) =>
+        Task.FromResult(new SessionCheck(SnapshotStatus.Ok, blob, Email));
 }

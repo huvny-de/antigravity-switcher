@@ -1,8 +1,7 @@
-﻿<Application x:Class="app.App"
+<Application x:Class="app.App"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:local="clr-namespace:app"
-             StartupUri="MainWindow.xaml">
+             xmlns:local="clr-namespace:app">
     <Application.Resources>
         <Style TargetType="CheckBox">
             <Setter Property="Cursor" Value="Hand"/>
@@ -23,13 +22,13 @@
                                 <Setter TargetName="Label" Property="Visibility" Value="Collapsed"/>
                             </Trigger>
                             <Trigger Property="IsChecked" Value="True">
-                                <Setter TargetName="Box" Property="Background" Value="#2563C3"/>
-                                <Setter TargetName="Box" Property="BorderBrush" Value="#60A5FA"/>
+                                <Setter TargetName="Box" Property="Background" Value="#6D59E5"/>
+                                <Setter TargetName="Box" Property="BorderBrush" Value="#AD9BFF"/>
                                 <Setter TargetName="Mark" Property="Visibility" Value="Visible"/>
                             </Trigger>
                             <Trigger Property="IsChecked" Value="{x:Null}">
-                                <Setter TargetName="Box" Property="Background" Value="#234474"/>
-                                <Setter TargetName="Box" Property="BorderBrush" Value="#60A5FA"/>
+                                <Setter TargetName="Box" Property="Background" Value="#463A82"/>
+                                <Setter TargetName="Box" Property="BorderBrush" Value="#AD9BFF"/>
                                 <Setter TargetName="Mark" Property="Data" Value="M 3,6 L 10,6"/>
                                 <Setter TargetName="Mark" Property="Visibility" Value="Visible"/>
                             </Trigger>
@@ -45,36 +44,64 @@
             </Setter>
         </Style>
 
-        <!-- Modern Rounded Button Template -->
+        <Style x:Key="ListScrollBar" TargetType="ScrollBar">
+            <Setter Property="Width" Value="11"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ScrollBar">
+                        <Track x:Name="PART_Track" IsDirectionReversed="True" Orientation="Vertical">
+                            <Track.DecreaseRepeatButton>
+                                <RepeatButton Command="ScrollBar.PageUpCommand" Opacity="0" Focusable="False"/>
+                            </Track.DecreaseRepeatButton>
+                            <Track.Thumb>
+                                <Thumb MinHeight="26">
+                                    <Thumb.Template>
+                                        <ControlTemplate TargetType="Thumb">
+                                            <Border CornerRadius="3" Margin="4,0,1,0" Background="#4D556E"/>
+                                        </ControlTemplate>
+                                    </Thumb.Template>
+                                </Thumb>
+                            </Track.Thumb>
+                            <Track.IncreaseRepeatButton>
+                                <RepeatButton Command="ScrollBar.PageDownCommand" Opacity="0" Focusable="False"/>
+                            </Track.IncreaseRepeatButton>
+                        </Track>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
         <Style x:Key="GlassButton" TargetType="Button">
-            <Setter Property="Background" Value="#222838"/>
-            <Setter Property="Foreground" Value="#F0F2F8"/>
-            <Setter Property="BorderBrush" Value="#3B4866"/>
+            <Setter Property="Background" Value="#222839"/>
+            <Setter Property="Foreground" Value="#E5EAF9"/>
+            <Setter Property="BorderBrush" Value="#394157"/>
             <Setter Property="BorderThickness" Value="1"/>
             <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="FontSize" Value="12"/>
             <Setter Property="FontWeight" Value="SemiBold"/>
-            <Setter Property="Padding" Value="10,6"/>
+            <Setter Property="Padding" Value="11,6"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
-                        <Border x:Name="border" Padding="{TemplateBinding Padding}"
-                                Background="{TemplateBinding Background}"
-                                BorderBrush="{TemplateBinding BorderBrush}"
-                                BorderThickness="{TemplateBinding BorderThickness}"
-                                CornerRadius="8">
-                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                        </Border>
+                        <Grid x:Name="Root">
+                            <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                                    BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="8" Padding="{TemplateBinding Padding}">
+                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Border>
+                            <Border x:Name="Overlay" CornerRadius="8" IsHitTestVisible="False" BorderThickness="1"/>
+                        </Grid>
                         <ControlTemplate.Triggers>
-                            <Trigger Property="IsEnabled" Value="False">
-                                <Setter TargetName="border" Property="Opacity" Value="0.5"/>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Overlay" Property="BorderBrush" Value="#C8BEFF"/>
                             </Trigger>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="border" Property="Background" Value="#323B52"/>
-                                <Setter TargetName="border" Property="BorderBrush" Value="#5B709E"/>
+                                <Setter TargetName="Overlay" Property="Background" Value="#18FFFFFF"/>
                             </Trigger>
                             <Trigger Property="IsPressed" Value="True">
-                                <Setter TargetName="border" Property="Background" Value="#1A1F2C"/>
+                                <Setter TargetName="Overlay" Property="Background" Value="#27000000"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Root" Property="Opacity" Value="0.45"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -82,36 +109,10 @@
             </Setter>
         </Style>
 
-        <!-- Primary Accent Button -->
         <Style x:Key="AccentButton" TargetType="Button" BasedOn="{StaticResource GlassButton}">
-            <Setter Property="Background" Value="#1D4E89"/>
-            <Setter Property="BorderBrush" Value="#3B82F6"/>
-            <Setter Property="Foreground" Value="#FFFFFF"/>
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="Button">
-                        <Border x:Name="border" Padding="{TemplateBinding Padding}"
-                                Background="{TemplateBinding Background}"
-                                BorderBrush="{TemplateBinding BorderBrush}"
-                                BorderThickness="{TemplateBinding BorderThickness}"
-                                CornerRadius="8">
-                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                        </Border>
-                        <ControlTemplate.Triggers>
-                            <Trigger Property="IsEnabled" Value="False">
-                                <Setter TargetName="border" Property="Opacity" Value="0.5"/>
-                            </Trigger>
-                            <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="border" Property="Background" Value="#2563EB"/>
-                                <Setter TargetName="border" Property="BorderBrush" Value="#60A5FA"/>
-                            </Trigger>
-                            <Trigger Property="IsPressed" Value="True">
-                                <Setter TargetName="border" Property="Background" Value="#173D6B"/>
-                            </Trigger>
-                        </ControlTemplate.Triggers>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
+            <Setter Property="Background" Value="#6554D9"/>
+            <Setter Property="BorderBrush" Value="#887AF1"/>
+            <Setter Property="Foreground" Value="White"/>
         </Style>
 
         <!-- Window Control Button -->

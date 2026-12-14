@@ -81,6 +81,69 @@ public class ProfileCatalogTests
     }
 
     [Fact]
+    public void OnlyLatestTestPerAccountSurvivesEditsRenameAndRestart()
+    {
+        string path = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName());
+        try
+        {
+            var first = new ModelTestResult("first", DateTimeOffset.UtcNow, 500, null);
+            var last = new ModelTestResult("second", first.TestedAt.AddMinutes(1), 3000, "Lỗi");
+            var catalog = new ProfileCatalog(path);
+            catalog.Remember("one", Earlier, estimated: true);
+            catalog.RecordTest("one", first);
+            catalog.RecordTest("two", first);
+            catalog.Save();
+            catalog = new ProfileCatalog(path);
+            catalog.RecordTest("ONE", last);
+            catalog.Edit("one", "Team");
+            catalog.Rename("one", "new@example.test");
+            catalog.Save();
+            Assert.DoesNotContain("new@example.test", File.ReadAllText(path));
+            var reloaded = new ProfileCatalog(path);
+            Assert.Equal(new ProfileDetails(Earlier, true, "Team", last), reloaded.Get("new@example.test"));
+            Assert.True(reloaded.Get("new@example.test").HasTestError);
+            reloaded.RecordTest("new@example.test", first with { TestedAt = last.TestedAt.AddMinutes(1) });
+            Assert.False(reloaded.Get("new@example.test").HasTestError);
+            Assert.Equal("Team", reloaded.Get("new@example.test").Tag);
+            Assert.Equal(first, reloaded.Get("two").LastTest);
+            reloaded.Remove("two");
+            reloaded.Save();
+            Assert.Null(new ProfileCatalog(path).Get("two").LastTest);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void FavoritesAndNotesSurviveBulkEditsAndRestartWithoutAffectingTestResults()
+    {
+        string path = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName());
+        try
+        {
+            var test = new ModelTestResult("test-model", DateTimeOffset.UtcNow, 600, null);
+            var catalog = new ProfileCatalog(path);
+            catalog.Remember("profile", Earlier, true);
+            catalog.RecordTest("profile", test);
+            catalog.Edit("profile", "Alpha", note: "  Khách hàng  ");
+            catalog.ToggleFavorite("profile");
+            catalog.Edit("profile", "Beta");
+            catalog.Rename("profile", "one@example.test");
+            catalog.Save();
+
+            var next = new ProfileCatalog(path);
+            Assert.Equal(new ProfileDetails(Earlier, true, "Beta", test, true, "Khách hàng"), next.Get("ONE@example.test"));
+            next.Edit("one@example.test", "Beta", note: " ");
+            next.ToggleFavorite("one@example.test");
+            next.Save();
+            Assert.Equal(new ProfileDetails(Earlier, true, "Beta", test), new ProfileCatalog(path).Get("one@example.test"));
+            Assert.DoesNotContain("one@example.test", File.ReadAllText(path));
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
     public void DamagedCatalogIsNotSilentlyOverwritten()
     {
         string path = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName());

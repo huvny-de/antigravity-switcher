@@ -1,96 +1,63 @@
 # Antigravity Switcher
 
+A Windows desktop app for managing Google Antigravity profiles. The WPF interface is in Vietnamese. Each profile shows its quota, plan, proxy and last model test when available.
+
 > [!WARNING]
-> The legacy Switcher, including v1.2.0, accesses Antigravity credentials directly. Google's [Antigravity FAQ](https://antigravity.google/docs/faq/) says this can lead to suspension of Antigravity access. Avoid running these builds. If Google reports `403 access_denied` with `Account Restricted`, check [Google's service restriction page](https://accounts.google.com/info/servicerestricted) for the affected account.
+> Switcher reads and updates Antigravity sessions in Windows Credential Manager. Changing the active account can affect both Antigravity and `agy` under the same Windows user. Review the [Antigravity FAQ](https://antigravity.google/docs/faq/) before using saved credentials outside the official app.
 
-## Antigravity Usage
+## Build and run
 
-The standalone Windows viewer in `usage/` uses the installed official CLI. It runs `agy usage --json` only when you click **Xem hạn mức** or **Làm mới**. It does not read saved profiles, switch accounts, export credentials or restart Antigravity.
-
-The percentages belong to the CLI session, which may differ from the Desktop account. For Desktop, use **View Usage**. The viewer displays a dash when the CLI omits a window. It preserves an explicit 0% and never infers a full week from a per-model percentage.
-
-Build on Windows 10 or 11 x64 with the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0).
+Use Windows x64 and the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0). Install [Antigravity and agy](https://antigravity.google/docs/install/) for the account you use on Windows. Interactive login and model tests require `agy`. The dedicated login browser supports Chrome and Edge.
 
 ```powershell
 dotnet test -c Release
-dotnet publish usage/AntigravityUsage.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o publish/usage
+dotnet run --project app/app.csproj -c Release
 ```
 
-## Legacy Switcher reference
+To build a self-contained executable, run
 
-Starting with v1.2.0, Switcher ships without embedded OAuth client credentials. Grouping and local export do not require OAuth configuration. Automatic renewal of expired sessions requires the authorized client settings for that session in the local environment variables `ANTIGRAVITY_SWITCHER_CLIENT_ID` and `ANTIGRAVITY_SWITCHER_CLIENT_SECRET`. Without them, sign in again in the official app when a session expires. Keep these values and account exports out of Git and release archives.
+```powershell
+dotnet publish app/app.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -o publish
+```
 
-[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-blue?logo=windows)](https://github.com/huvny-de/antigravity-switcher)
-[![Framework](https://img.shields.io/badge/.NET-10.0%20WPF-purple?logo=dotnet)](https://dotnet.microsoft.com/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Zero Polling](https://img.shields.io/badge/Background%20CPU-0%25%20(No%20Polling)-brightgreen)](#-architecture--security)
+Launch `publish/AntigravitySwitcher.exe`. Publish only the executable if you distribute a build. The output directory may also contain local files.
 
-A lightweight, translucent modern desktop widget for Windows designed to seamlessly track quotas and switch between multiple Google accounts in **Google Antigravity 2.0** with a single click.
+## Manage profiles
 
----
+| Control | What it does |
+| --- | --- |
+| **Thêm Gmail** | Enter an email or the part before `@gmail.com`. Choose a browser and optional proxy, then click **Đăng nhập và lưu**. |
+| **Lưu hiện tại** | Verify and save the active Antigravity session. Updating an existing profile keeps its group, notes, star and test history. |
+| **Đổi sang** | Save the outgoing session, verify the destination email and switch the shared sign-in. Switcher may restart the current user's language server. |
+| **Làm mới** | Refresh quota, plan and reset times. A missing quota window means no reading was available. |
+| **Test model** | Check the active `agy` email and send a short prompt requesting an OK reply. Tests use model quota. The model list is cached for 24 hours per account and proxy. |
+| **Xuất JSON** | Export only the selected profiles. Both export formats contain sensitive credentials. |
 
-## 🌟 Key Features
+For a new login, copy the link from the `agy login --no-browser` console into the dedicated browser. Complete sign-in and enter the code directly in the console. Switcher checks that the requested email matches before saving. It asks for confirmation before signing out another account. Canceling after sign-out may require a new login.
 
-- **🔄 1-Click Instant Session Switching**:
-  - Switch between unlimited ($N$) Google accounts effortlessly without opening a browser or restarting your IDE.
-  - Automatically syncs and backs up the active session's latest tokens before applying the target account.
-  - Supports Antigravity 2.40 unified sessions and older Windows sessions. Previously saved accounts work without reimporting them.
-  
-- **📊 Real-time Quota Gauges (Gemini + Claude/GPT)**:
-  - Separate **Weekly** and **5-Hour** gauges for both model groups, matching Antigravity's *View Usage* panel.
-  - Prefers the local language server's `RetrieveUserQuotaSummary` for the active account when the server exposes an authenticated quota session and confirms the account email. Saved accounts use Google's Cloud Code quota endpoints.
-  - If the desktop RPC and Cloud Code summary omit Gemini's weekly bucket, the active account can also use `agy -p /usage --output-format json` from the installed Antigravity CLI. The reading is used when it provides a weekly bucket and the live Windows sign-in still matches.
-  - When only a floor is known the gauge shows `≥N%`.
-  - Disabled windows (e.g. 5H locked after the weekly limit runs out) are shown as `khoá`, not as 100%.
-  - Dynamic status indicators:
-    - 🟢 Green (> 40% quota remaining)
-    - 🟡 Amber (15% - 40% quota remaining)
-    - 🔴 Red (< 15% quota remaining)
+Use **Ctrl+F** to find an account, group or note. Star frequently used accounts, group selected profiles, or use **Ẩn test lỗi** to hide failed tests. A successful retest clears the error label.
 
-- **🏷️ Plan Badges**:
-  - Shows each account's subscription tier (`ULTRA`, `PRO`, `PLUS`, `FREE`, multipliers such as `x5` / `x20`) from `loadCodeAssist`.
+## Sessions and recovery
 
-- **Saved account groups**
-  - Use **Ngày tạo** for newest dates first or **Tag / nhóm** for one group per account. **Không nhóm** restores the original order.
-  - The date is the day the profile was first saved locally. For older profiles, `≈` marks an estimate based on the last write recorded by Windows when first seen. Click the pencil on a row to correct the date or edit its group.
-  - Check rows or a group heading and click **Gán nhóm** to assign the same tag to the selection. A blank name removes the tag.
-  - Dates and tags are stored in `%LOCALAPPDATA%\AntigravitySwitcher\profiles.json` under hashed profile identifiers. This file contains no session tokens.
+Each verified profile can have one recovery copy in Windows Credential Manager. Switcher checks the current session before switching. If it cannot save a new session, it stops the switch. It can leave an expired session whose grant is already stored.
 
-- **📤 Credential JSON Export**
-  - **Xuất JSON (n)** exports only checked profiles. **Chọn tất cả** selects every saved profile. An unsaved live session is never added automatically. The download button on a row still exports just that profile.
-  - **Danh sách tài khoản** produces `[{"email":"…","refresh_token":"…"}]` and reports profiles without a refresh token.
-  - **Bản sao lưu phiên** preserves the session structure for one profile or includes account metadata for several profiles. Both formats omit proxy fields.
-  - Exported files contain refresh tokens — keep them private. `antigravity-*.json` is git-ignored so an export saved inside the repo is not committed by accident.
+When a saved session expires, Switcher tries OAuth renewal if configured, then checks a distinct recovery copy when available. It verifies the returned Google email before applying a session. A refresh can repair an inactive profile. To retry and activate a session, choose **Cần khôi phục → Khôi phục**. If the available sessions cannot be used, Switcher offers **Đăng nhập lại**.
 
-- **🪪 Verified Identities**:
-  - Every session's email is confirmed with Google (OAuth userinfo / id_token) instead of trusting the possibly stale `id_token_email` field, so a backup can never overwrite another account's slot.
-  - Slots saved under the wrong name by older versions are renamed automatically; the live session's refreshed tokens are synced back into its slot.
+Automatic renewal requires the authorized OAuth client settings for the session in the local environment variables `ANTIGRAVITY_SWITCHER_CLIENT_ID` and `ANTIGRAVITY_SWITCHER_CLIENT_SECRET`. The app ships without these values. If they are unavailable, use the interactive sign-in when an access token expires.
 
-- **⏳ Reset Timeline Tracking**:
-  - Displays the exact replenishment date and time for each saved account (e.g., `⏳ 5H reset: 03:44 (3h 12m) • Weekly reset: 07/10 (5d 20h)`).
-  - Easily decide which account to use first to maximize productivity and quota cycles.
+## Proxies and separate windows
 
-- **🎨 Anti-Confusion Visual Badging**:
-  - Generates 2-character smart badges (e.g., `N0`, `NP`, `AH`) based on email formatting.
-  - Curated color palettes (Cyan, Violet, Amber, Teal, Rose) ensure similar account names are immediately distinguishable.
+1. Open **Mở phiên** on a profile, select Chrome or Edge, and enter an optional HTTP, HTTPS or SOCKS5 proxy such as `http://127.0.0.1:8080`. Use a single endpoint without credentials.
+2. Choose **Kiểm tra proxy** to test HTTPS connectivity to the Google sign-in service. **Lưu cấu hình** saves the endpoint and browser. You can retest with **Test proxy** on the profile row. Clear the address and save to remove a proxy.
+3. Use **OAuth**, **Mở CLI…** or **Antigravity** to launch a session. Close existing Antigravity and agy clients before switching a proxied account, then reopen through Switcher.
+4. For concurrent sign-ins, use **Windows khác…** with another Windows user who has the required apps installed. Separate browser profiles alone still share the Windows sign-in.
 
-- **🛡️ Zero Background Polling (0% CPU)**:
-  - No background timers, no daemon threads, no endpoint spamming.
-  - In-memory 15-minute caching mechanism queries Google endpoints only on explicit demand or window activation.
+Switcher routes its identity, renewal, plan and quota requests through the configured proxy. Conflicting routes and proxy failures stop those requests. Proxied accounts skip the local quota fallbacks. Switcher checks the proxy before launching external apps and passes proxy settings to them. Each external program controls its own network connections.
 
-- **Legacy storage** uses Windows Credential Manager. The viewer leaves existing entries untouched.
+## Local data and privacy
 
----
+- Windows Credential Manager stores profiles and recovery copies. Removing a profile in Switcher deletes both saved entries and leaves the active login alone.
+- `%LOCALAPPDATA%\AntigravitySwitcher` holds profile settings, notes, test results, model caches and dedicated browser data. Removing a row leaves its browser data in place.
+- Keep exports, OAuth settings, proxy details, browser data and logs private. Never attach them to a public issue. Use synthetic examples in tests. The repository ignores JSON files except the root `global.json` used by the test runner.
 
-## Legacy architecture
-
-- **Credential storage** uses Windows Credential Manager. Switcher selects `gemini:antigravity-unified` when that entry or the migration marker `%USERPROFILE%\.gemini\antigravity-unified-session` exists. Otherwise, it uses `gemini:antigravity`. After migration, a missing unified entry means the user is signed out, even if a legacy entry remains. Switching writes only to the selected entry. Saved profiles keep the `gemini:antigravity_profile_*` prefix.
-- **Quota Endpoints**: Queries `v1internal:retrieveUserQuotaSummary`, `v1internal:retrieveUserQuota` and `v1internal:loadCodeAssist` on the Cloud Code endpoint Antigravity itself uses (read from the `language_server` `--cloud_code_endpoint` flag, default `https://daily-cloudcode-pa.googleapis.com`).
-- **Identity**: Emails are verified via `https://www.googleapis.com/oauth2/v2/userinfo` (cached per refresh token for the app session).
-- **Silent Refresh**: Expired tokens are refreshed against `https://oauth2.googleapis.com/token` using the standard OAuth 2.0 Refresh Token Grant flow.
-
----
-
-## 📄 License
-
-This project is licensed under the [MIT License](LICENSE).
+[MIT license](LICENSE)

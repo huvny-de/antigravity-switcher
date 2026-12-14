@@ -1,0 +1,117 @@
+<Window x:Class="app.ModelTestDialog" x:ClassModifier="internal"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Test model" Width="490" SizeToContent="Height" WindowStartupLocation="CenterOwner"
+        AllowsTransparency="True" WindowStyle="None" Background="Transparent" ResizeMode="NoResize"
+        ShowInTaskbar="False" FontFamily="Segoe UI" UseLayoutRounding="True" Loaded="OnLoaded">
+    <Border Background="#141824" BorderBrush="#434960" BorderThickness="1" CornerRadius="16" Padding="20">
+        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <StackPanel>
+                <DockPanel>
+                    <Border Background="#302D55" CornerRadius="11" Width="40" Height="40" Margin="0,0,12,0">
+                        <Path Data="M 0,0 L 13,8 L 0,16 Z" Stroke="#C6BCFF" StrokeLineJoin="Round" StrokeThickness="1.8"
+                              HorizontalAlignment="Center" VerticalAlignment="Center" Margin="2,0,0,0"/>
+                    </Border>
+                    <StackPanel VerticalAlignment="Center">
+                        <TextBlock Text="Test model" FontSize="19" FontWeight="SemiBold" Foreground="#F5F6FF"/>
+                        <TextBlock x:Name="Account" Foreground="#B1BAD1" Margin="0,1,0,0" TextTrimming="CharacterEllipsis"/>
+                    </StackPanel>
+                </DockPanel>
+                <Border x:Name="Previous" Background="#1D2232" CornerRadius="9" Padding="12,9" Margin="0,16,0,0">
+                    <StackPanel>
+                        <TextBlock Text="Lần test gần nhất" FontWeight="SemiBold" Foreground="#DFE5F6"/>
+                        <TextBlock x:Name="LastTest" TextWrapping="Wrap" FontSize="12" Margin="0,3,0,0"/>
+                    </StackPanel>
+                </Border>
+                <DockPanel Margin="0,14,0,8">
+                    <Button x:Name="Reload" DockPanel.Dock="Right" Style="{StaticResource GlassButton}" Padding="9,5"
+                            ToolTip="Lấy danh sách mới từ agy" Click="Reload_Click" AutomationProperties.Name="Tải lại danh sách model">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="&#xE72C;" FontFamily="Segoe MDL2 Assets" FontSize="12" Margin="0,0,7,0" VerticalAlignment="Center"/>
+                            <TextBlock Text="Tải lại"/>
+                        </StackPanel>
+                    </Button>
+                    <TextBlock x:Name="ListInfo" Text="Đang tải danh sách…" Foreground="#B2BCD5" VerticalAlignment="Center"/>
+                </DockPanel>
+                <Border Background="#0F1220" BorderThickness="1" CornerRadius="10" BorderBrush="#343C54">
+                    <StackPanel>
+                        <Border BorderBrush="#30384D" BorderThickness="0,0,0,1" Height="38">
+                            <DockPanel>
+                                <TextBlock Text="&#xE721;" FontFamily="Segoe MDL2 Assets" FontSize="13"
+                                           Margin="12,0,9,0" VerticalAlignment="Center" Foreground="#A3AEC8"/>
+                                <Grid VerticalAlignment="Center">
+                                    <TextBlock x:Name="SearchPlaceholder" Text="Tìm tên hoặc mã model" IsHitTestVisible="False"
+                                               Foreground="#99A6C0" Margin="2,0,0,0" VerticalAlignment="Center">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock">
+                                                <Setter Property="Visibility" Value="Collapsed"/>
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding Text, ElementName=Query}" Value="">
+                                                        <Setter Property="Visibility" Value="Visible"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
+                                    <TextBox x:Name="Query" Background="Transparent" BorderThickness="0" Foreground="White" CaretBrush="White"
+                                             IsEnabled="False" AutomationProperties.Name="Tìm model" TextChanged="QueryChanged"/>
+                                </Grid>
+                            </DockPanel>
+                        </Border>
+                        <Grid>
+                            <ListBox x:Name="Models" Height="194" Padding="4" Foreground="#DBE2F6" Background="Transparent" SelectionChanged="ModelSelected"
+                                     BorderThickness="0" AutomationProperties.Name="Chọn model" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                                <ListBox.Resources>
+                                    <Style TargetType="ScrollBar" BasedOn="{StaticResource ListScrollBar}"/>
+                                </ListBox.Resources>
+                                <ListBox.ItemContainerStyle>
+                                    <Style TargetType="ListBoxItem">
+                                        <Setter Property="Cursor" Value="Hand"/>
+                                        <Setter Property="ToolTip" Value="{Binding Id}"/>
+                                        <Setter Property="Template">
+                                            <Setter.Value>
+                                                <ControlTemplate TargetType="ListBoxItem">
+                                                    <Border x:Name="Item" Background="Transparent" CornerRadius="7" Height="36" Margin="0,0,0,1" Padding="10,0">
+                                                        <DockPanel VerticalAlignment="Center">
+                                                            <Border x:Name="Ring" BorderBrush="#63708A" BorderThickness="1.4" Width="14" Height="14"
+                                                                    CornerRadius="7" Margin="0,0,10,0" VerticalAlignment="Center">
+                                                                <Ellipse x:Name="Dot" Width="6" Height="6" Fill="#E6DEFF" Visibility="Hidden"/>
+                                                            </Border>
+                                                            <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" FontSize="13"/>
+                                                        </DockPanel>
+                                                    </Border>
+                                                    <ControlTemplate.Triggers>
+                                                        <Trigger Property="IsMouseOver" Value="True">
+                                                            <Setter TargetName="Item" Property="Background" Value="#232B3E"/>
+                                                        </Trigger>
+                                                        <Trigger Property="IsSelected" Value="True">
+                                                            <Setter TargetName="Item" Property="Background" Value="#342F61"/>
+                                                            <Setter TargetName="Ring" Property="BorderBrush" Value="#C4B5FD"/>
+                                                            <Setter TargetName="Dot" Property="Visibility" Value="Visible"/>
+                                                            <Setter Property="Foreground" Value="White"/>
+                                                            <Setter Property="FontWeight" Value="SemiBold"/>
+                                                        </Trigger>
+                                                    </ControlTemplate.Triggers>
+                                                </ControlTemplate>
+                                            </Setter.Value>
+                                        </Setter>
+                                    </Style>
+                                </ListBox.ItemContainerStyle>
+                            </ListBox>
+                            <TextBlock x:Name="Empty" Text="Đang lấy model từ agy…" Foreground="#AFB9D0"
+                                       HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/>
+                        </Grid>
+                    </StackPanel>
+                </Border>
+                <TextBlock x:Name="Hint" FontSize="12" Margin="0,10,0,0" TextWrapping="Wrap" Visibility="Collapsed"/>
+                <DockPanel Margin="0,17,0,0">
+                    <Button x:Name="Send" DockPanel.Dock="Right" Content="Gửi test" Style="{StaticResource AccentButton}" MinWidth="98"
+                            IsEnabled="False" Visibility="Collapsed" Click="Send_Click"/>
+                    <Button Content="Hủy" DockPanel.Dock="Right" Style="{StaticResource GlassButton}" MinWidth="70" Margin="0,0,8,0" IsCancel="True"/>
+                    <TextBlock Text="Mỗi lần gửi dùng hạn mức để nhận phản hồi “OK”." TextWrapping="Wrap" Margin="0,0,14,0"
+                               VerticalAlignment="Center" FontSize="11.5" Foreground="#ACB7CE"/>
+                </DockPanel>
+            </StackPanel>
+        </ScrollViewer>
+    </Border>
+</Window>

@@ -26,12 +26,15 @@ namespace app
         private static readonly Brush GoodBrush = BrushFromHex("#34D399");
         private static readonly Brush WarnBrush = BrushFromHex("#F59E0B");
         private static readonly Brush BadBrush = BrushFromHex("#EF4444");
-        private static readonly Brush MutedBrush = BrushFromHex("#64748B");
+        private static readonly Brush MutedBrush = BrushFromHex("#919FB8");
         private static readonly Brush LabelBrush = BrushFromHex("#94A3B8");
         private static readonly Brush SubtleBrush = BrushFromHex("#8E9CB2");
 
-        private readonly GoogleAccountService _google = new();
-        private readonly ConcurrentDictionary<string, (AccountSnapshot Snapshot, DateTime FetchedAt)> _snapshotCache = new(StringComparer.OrdinalIgnoreCase);
+        private readonly AccountNetwork _network = new();
+        private readonly SessionRecovery _sessions = SessionRecovery.Windows;
+        private readonly ModelListCache _modelLists = new(Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AntigravitySwitcher", "Models"));
+        private readonly ConcurrentDictionary<string, (AccountSnapshot Snapshot, DateTime FetchedAt, string Proxy)> _snapshotCache = new(StringComparer.OrdinalIgnoreCase);
         private readonly SemaphoreSlim _refreshLock = new(1, 1);
         private DateTime _lastRefreshUtc = DateTime.MinValue;
         private bool _isLoaded;
@@ -52,14 +55,41 @@ namespace app
 
         private ProfileCatalog _catalog = new();
         private readonly Dictionary<string, ProfileCard> _cards = new(StringComparer.OrdinalIgnoreCase);
+        private readonly HashSet<(string Target, string Proxy)> _pendingProxyTests = [];
+        private readonly CancellationTokenSource _closing = new();
+        private readonly Dictionary<string, SnapshotResult> _currentQuotas = new(StringComparer.OrdinalIgnoreCase);
+        private readonly List<ProfileEntry> _visibleProfiles = [];
         private readonly List<(CheckBox Selector, IReadOnlyList<string> Targets)> _groupSelectors = new();
 
         public MainWindow()
         {
             InitializeComponent();
-            Width = Math.Min(Width, SystemParameters.WorkArea.Width);
-            Height = Math.Min(Height, SystemParameters.WorkArea.Height);
+            Closed += (_, _) =>
+            {
+                _closing.Cancel();
+                _network.Dispose();
+                _closing.Dispose();
+            };
+            const double screenFraction = 0.92;
+            var workArea = SystemParameters.WorkArea;
+            MinWidth = Math.Min(MinWidth, workArea.Width);
+            MinHeight = Math.Min(MinHeight, workArea.Height);
+            Width = Math.Max(MinWidth, Math.Round(workArea.Width * screenFraction));
+            Height = Math.Max(MinHeight, Math.Round(workArea.Height * screenFraction));
+            CompactMode.IsChecked = Width >= 1200;
             UpdatePinButtonColor();
+            Filters.Changed += (_, _) =>
+            {
+                ShowGroups();
+                ProfileScroll.ScrollToTop();
+            };
+            PreviewKeyDown += (_, e) =>
+            {
+                if (e.Key != Key.F || Keyboard.Modifiers != ModifierKeys.Control || _isActionBusy) return;
+                Filters.Search.Focus();
+                Filters.Search.SelectAll();
+                e.Handled = true;
+            };
 
             // Refocusing after signing in should immediately show the new account, even inside the cooldown.
             Activated += async (s, e) =>
@@ -91,15 +121,18 @@ namespace app
                 {
                     TxtStatus.Text = "Đang xác minh tài khoản & tải hạn mức...";
                     TxtStatus.Foreground = Brushes.SkyBlue;
+                    var directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                        "AntigravitySwitcher");
+                    Filters.RememberVisibility(directory, ShowErrorStatus);
                     try
                     {
-                        _catalog = new ProfileCatalog(Path.Combine(
-                            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                            "AntigravitySwitcher", "profiles.json"));
+                        _catalog = new ProfileCatalog(Path.Combine(directory, "profiles.json"));
                     }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
                     {
-                        ShowErrorStatus($"Không đọc được dữ liệu nhóm. Thay đổi chỉ có hiệu lực trong phiên này. {ex.Message}");
+                        ShowErrorStatus("Không đọc được cấu hình proxy trong profiles.json. Đã dừng kết nối.");
+                        BtnAddCurrent.IsEnabled = BtnAddGmail.IsEnabled = BtnRefresh.IsEnabled = false;
+                        return;
                     }
                     await RefreshAllAsync(true);
                     if (TxtStatus.Foreground == Brushes.SkyBlue)
@@ -138,7 +171,7 @@ namespace app
         private void SetActionBusy(bool busy)
         {
             _isActionBusy = busy;
-            BtnAddCurrent.IsEnabled = !busy;
+            BtnAddGmail.IsEnabled = BtnAddCurrent.IsEnabled = !busy;
             BtnRefresh.IsEnabled = !busy;
             ProfileToolbar.IsEnabled = !busy;
             BtnExportSelected.IsEnabled = !busy && SelectedProfiles().Any();
@@ -147,7 +180,7 @@ namespace app
 
         private void UpdatePinButtonColor()
         {
-            BtnPin.Foreground = Topmost ? Brushes.Cyan : BrushFromHex("#8E9CB2");
+            BtnPin.Foreground = Topmost ? BrushFromHex("#B6A6FF") : BrushFromHex("#8E9CB2");
         }
 
         private void TitleBar_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
@@ -162,6 +195,11 @@ namespace app
         {
             Topmost = !Topmost;
             UpdatePinButtonColor();
+        }
+
+        private void CompactMode_Click(object sender, RoutedEventArgs e)
+        {
+            foreach (var card in _cards.Values) card.SetCompact(CompactMode.IsChecked == true);
         }
 
         private void BtnMin_Click(object sender, RoutedEventArgs e)
@@ -205,12 +243,15 @@ namespace app
         {
             string? endpoint = null, ideVersion = null, uaName = null, subclient = null;
 
+            string userSid = SessionLaunch.WindowsSid();
             var procs = Process.GetProcessesByName("language_server");
-            int[] processIds = procs.Select(proc => proc.Id).ToArray();
+            var processIds = new List<int>();
             try
             {
                 foreach (var proc in procs)
                 {
+                    if (!UserProcesses.Owns(proc, userSid)) continue;
+                    processIds.Add(proc.Id);
                     try
                     {
                         using var searcher = new ManagementObjectSearcher($"SELECT CommandLine FROM Win32_Process WHERE ProcessId = {proc.Id}");
@@ -272,7 +313,7 @@ namespace app
             }
 
             return new CoreInfo(
-                processIds,
+                processIds.ToArray(),
                 _cachedEndpoint ?? GoogleAccountService.DefaultEndpoint,
                 _cachedUserAgent ?? GoogleAccountService.DefaultUserAgent);
         }
@@ -281,8 +322,55 @@ namespace app
 
         #region Refresh pipeline
 
+        private AccountRoutes Routes() => new(_catalog, _profiles.Select(p => (p.Target, p.RefreshToken)));
+
+        private string? KnownLiveEmail(string blob) =>
+            _active is { Trusted: true, RefreshToken: not null } active &&
+            GoogleAccountService.ParseBlob(blob).RefreshToken == active.RefreshToken ? active.Email : null;
+
+        private string LiveProxy(LiveCredential live) => live.Blob == null ? "" :
+            Routes().Resolve(live.Target, live.Blob, KnownLiveEmail(live.Blob));
+
+        private string? CurrentProxy()
+        {
+            var live = LiveCredential.Read();
+            return live.Blob == null ? null : LiveProxy(live);
+        }
+
+        // SetActionBusy prevents new automatic refreshes while settings or the live login change.
+        private async Task FinishRefreshAsync()
+        {
+            if (_refreshLock.CurrentCount != 0) return;
+            await _refreshLock.WaitAsync(_closing.Token);
+            _refreshLock.Release();
+        }
+
+        private void SetNetworkPreferences(string target, SessionPreferences options)
+        {
+            var previous = _catalog.Get(target).Session;
+            _catalog.SetSessionPreferences(target, options);
+            try { _catalog.Save(); }
+            catch
+            {
+                // Failed removal must never switch this account to direct traffic.
+                if (!string.IsNullOrEmpty(previous?.Proxy)) _catalog.SetSessionPreferences(target, previous);
+                throw;
+            }
+            if (previous?.Proxy != options.Proxy)
+            {
+                var email = GoogleAccountService.EmailFromTarget(target);
+                if (email != null)
+                {
+                    _snapshotCache.TryRemove(email, out _);
+                    _currentQuotas.Remove(email);
+                }
+                _lastRefreshUtc = DateTime.MinValue;
+            }
+        }
+
         private async Task RefreshAllAsync(bool forceQuota)
         {
+            if (!_catalog.CanPersist) return;
             if (!forceQuota && _refreshLock.CurrentCount == 0)
             {
                 return;
@@ -295,6 +383,7 @@ namespace app
 
                 // 1. Live session + saved slots
                 var initial = LiveCredential.Read();
+                string? liveRefresh = GoogleAccountService.ParseBlob(initial.Blob).RefreshToken;
 
                 var slots = WinCredNative.ListProfiles(ProfilePrefix)
                     .Select(p => (p.Target, p.LastWritten, Blob: WinCredNative.Read(p.Target)))
@@ -305,21 +394,68 @@ namespace app
                     _catalog.Remember(slot.Target, slot.LastWritten, estimated: true);
 
                 // 2. Ask Google who each session really belongs to (network only once per session per app run)
-                Task<string?> VerifyLiveAsync(LiveCredential session) => session.Blob != null
-                    ? _google.VerifyEmailAsync(session.Target, session.Blob)
-                    : Task.FromResult<string?>(null);
+                var routes = new AccountRoutes(_catalog, slots.Select(s =>
+                    (s.Target, GoogleAccountService.ParseBlob(s.Blob).RefreshToken)));
+                var blocked = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var identityErrors = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var recoveredTargets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var notes = new List<string>();
+                async Task<SessionCheck> VerifyAsync(string target, string blob, string? knownEmail = null)
+                {
+                    try
+                    {
+                        var proxy = routes.Resolve(target, blob, knownEmail);
+                        var google = _network.For(proxy);
+                        var result = await google.CheckIdentityAsync(target, blob, useCache: true);
+                        // A background refresh can repair a saved slot, never the shared Windows login.
+                        if (GoogleAccountService.EmailFromTarget(target) is not { } email)
+                            return result;
+                        // A shared sign-in may have overwritten the wrong profile. Protect its
+                        // independent copy instead of merging it into someone else's account.
+                        bool misplaced = result.Email != null && !string.Equals(result.Email, email, StringComparison.OrdinalIgnoreCase)
+                            && _sessions.HasBackup(email);
+                        if (!misplaced && (!result.CanRetry ||
+                            (liveRefresh != null && GoogleAccountService.ParseBlob(blob).RefreshToken == liveRefresh)))
+                            return result;
+                        var (retry, recovered) = await _sessions.ResolveAsync(email, misplaced ? null : blob, candidate =>
+                        {
+                            if (!misplaced && candidate == blob) return Task.FromResult(result);
+                            if (routes.Resolve(target, candidate, email) != proxy) throw new ProxyFailure();
+                            return google.CheckSessionAsync(target, candidate);
+                        });
+                        if (misplaced && !recovered)
+                            throw new InvalidOperationException($"Phiên trong hồ sơ {email} thuộc email khác. Đã giữ bản dự phòng.");
+                        if (recovered) recoveredTargets.Add(target);
+                        return retry;
+                    }
+                    catch (ProxyFailure)
+                    {
+                        blocked.Add(target);
+                        return new SessionCheck(SnapshotStatus.ProxyBlocked, blob);
+                    }
+                    catch (InvalidOperationException ex)
+                    {
+                        identityErrors.Add(target);
+                        ShowErrorStatus($"Dừng kiểm tra hồ sơ. {ex.Message}");
+                        return new SessionCheck(SnapshotStatus.Failed, blob);
+                    }
+                }
+                async Task<string?> VerifyLiveAsync(LiveCredential session) => session.Blob != null
+                    ? (await VerifyAsync(session.Target, session.Blob, KnownLiveEmail(session.Blob))).Email
+                    : null;
                 var activeEmailTask = VerifyLiveAsync(initial);
-                var slotEmailTasks = slots.Select(s => _google.VerifyEmailAsync(s.Target, s.Blob)).ToList();
-                await Task.WhenAll(slotEmailTasks.Append(activeEmailTask));
+                var slotEmailTasks = slots.Select(s => VerifyAsync(s.Target, s.Blob)).ToList();
+                await Task.WhenAll(slotEmailTasks.Cast<Task>().Append(activeEmailTask));
+                if (_closing.IsCancellationRequested) return;
 
                 // 3. Profile entries; slots whose name doesn't match the account inside get repaired
                 var verifiedByTarget = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
                 for (int i = 0; i < slots.Count; i++)
                 {
-                    verifiedByTarget[slots[i].Target] = slotEmailTasks[i].Result;
+                    verifiedByTarget[slots[i].Target] = WinCredNative.Read(slots[i].Target) == slots[i].Blob
+                        ? slotEmailTasks[i].Result.Email : null;
                 }
 
-                var notes = new List<string>();
                 var handled = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 var profiles = new List<ProfileEntry>();
                 for (int i = 0; i < slots.Count; i++)
@@ -327,19 +463,30 @@ namespace app
                     string target = slots[i].Target;
                     if (handled.Contains(target)) continue;
 
-                    // Re-read: verification may have refreshed and persisted new tokens.
-                    string blob = WinCredNative.Read(target) ?? slots[i].Blob;
-                    string? verified = slotEmailTasks[i].Result;
+                    // Never attribute a concurrent edit to the identity we just verified.
+                    string blob = slots[i].Blob;
+                    if (WinCredNative.Read(target) != blob) continue;
+                    string? verified = verifiedByTarget[target];
                     if (verified != null)
                     {
+                        var checkedBlob = slotEmailTasks[i].Result.Blob;
+                        if (checkedBlob != blob && string.Equals(GoogleAccountService.EmailFromTarget(target), verified, StringComparison.OrdinalIgnoreCase))
+                        {
+                            bool recovered = recoveredTargets.Contains(target);
+                            _sessions.SaveVerified(verified, checkedBlob, blob, previousVerified: false, restored: recovered);
+                            if (recovered) notes.Add($"khôi phục hồ sơ {verified}");
+                            blob = GoogleAccountService.WithEmail(checkedBlob, verified);
+                        }
                         bool merged;
                         (target, blob, merged) = RepairSlot(target, blob, verified, verifiedByTarget, notes);
                         if (merged || handled.Contains(target)) continue;
+                        if (string.Equals(target, GoogleAccountService.ProfileTargetFor(verified), StringComparison.OrdinalIgnoreCase))
+                            _sessions.SeedVerified(verified, blob);
                     }
 
                     handled.Add(target);
                     var tokens = GoogleAccountService.ParseBlob(blob);
-                    string email = verified ?? tokens.StoredEmail ?? GoogleAccountService.EmailFromTarget(target) ?? "Unknown";
+                    string email = verified ?? GoogleAccountService.EmailFromTarget(target) ?? tokens.StoredEmail ?? "Unknown";
                     profiles.Add(new ProfileEntry(target, blob, email, verified != null, tokens.RefreshToken));
                 }
 
@@ -367,7 +514,7 @@ namespace app
 
                 RenderActiveHeader(active);
                 RenderProfileCards(profiles);
-                if (notes.Count > 0)
+                if (notes.Count > 0 && TxtStatus.Foreground != Brushes.Tomato)
                 {
                     TxtStatus.Text = "🛠 Đã " + string.Join("; ", notes);
                     TxtStatus.Foreground = Brushes.Gold;
@@ -386,17 +533,32 @@ namespace app
                     sources.TryAdd(p.Email, (p.Target, p.Blob));
                 }
 
-                if (active == null)
-                {
-                    RenderActivePanel(null, false, "Chưa có session");
-                }
-
                 await Task.WhenAll(sources.Select(async kv =>
                 {
-                    var (result, stale) = await GetSnapshotAsync(kv.Key, kv.Value.Target, kv.Value.Blob, core, forceQuota);
-                    ApplySnapshot(kv.Key, result, stale, activeKey, core);
+                    var (target, blob) = kv.Value;
+                    try
+                    {
+                        if (blocked.Contains(target)) throw new ProxyFailure();
+                        if (identityErrors.Contains(target))
+                        {
+                            ApplySnapshot(kv.Key, SnapshotResult.Failed, false, activeKey, core);
+                            return;
+                        }
+                        var proxy = routes.Resolve(target, blob, kv.Key == UnverifiedActiveKey ? KnownLiveEmail(blob) : kv.Key);
+                        var (result, stale) = await GetSnapshotAsync(kv.Key, target, blob, core, forceQuota, proxy);
+                        ApplySnapshot(kv.Key, result, stale, activeKey, core);
+                    }
+                    catch (ProxyFailure)
+                    {
+                        blocked.Add(target);
+                        ApplySnapshot(kv.Key, SnapshotResult.ProxyBlocked, false, activeKey, core);
+                    }
                 }));
+                if (blocked.Count > 0)
+                    ShowErrorStatus("Đã dừng yêu cầu của phiên có proxy lỗi hoặc chưa xác định được proxy. Kiểm tra cấu hình trong Mở phiên.");
 
+                // Recount and reorder once, after all quota requests have completed.
+                ShowGroups();
                 _lastRefreshUtc = DateTime.UtcNow;
             }
             finally
@@ -434,6 +596,7 @@ namespace app
             if (verifiedByTarget.TryGetValue(correctTarget, out var other) &&
                 string.Equals(other, verifiedEmail, StringComparison.OrdinalIgnoreCase))
             {
+                _sessions.Forget(target);
                 WinCredNative.Delete(target);
                 _catalog.Rename(target, correctTarget);
                 notes.Add($"gộp slot trùng {wrongName} → {verifiedEmail}");
@@ -446,6 +609,7 @@ namespace app
                 return (target, blob, false);
             }
 
+            _sessions.Forget(target);
             WinCredNative.Delete(target);
             _catalog.Rename(target, correctTarget);
             notes.Add($"đổi tên slot {wrongName} → {verifiedEmail} (token bên trong là của {verifiedEmail})");
@@ -464,27 +628,27 @@ namespace app
             var live = GoogleAccountService.ParseBlob(active.Blob);
             var saved = GoogleAccountService.ParseBlob(slot.Blob);
             bool newer = live.RefreshToken != null &&
-                         (live.RefreshToken != saved.RefreshToken ||
-                          (live.AccessToken != saved.AccessToken && (live.ExpiryUtc ?? DateTime.MinValue) > (saved.ExpiryUtc ?? DateTime.MinValue)));
+                         (live.RefreshToken != saved.RefreshToken || live.AccessToken != saved.AccessToken) &&
+                         (live.ExpiryUtc ?? DateTime.MinValue) > (saved.ExpiryUtc ?? DateTime.MinValue);
             if (!newer) return profiles;
 
             string synced = GoogleAccountService.WithEmail(active.Blob, active.Email);
-            if (WinCredNative.Write(slot.Target, CredUser, synced))
-            {
-                profiles[idx] = slot with { Blob = synced, RefreshToken = live.RefreshToken };
-            }
+            _sessions.SaveVerified(active.Email, synced, slot.Blob, slot.Verified);
+            profiles[idx] = slot with { Blob = synced, RefreshToken = live.RefreshToken };
             return profiles;
         }
 
-        private async Task<(SnapshotResult Result, bool Stale)> GetSnapshotAsync(string key, string target, string blob, CoreInfo core, bool force)
+        private async Task<(SnapshotResult Result, bool Stale)> GetSnapshotAsync(string key, string target, string blob, CoreInfo core, bool force, string proxy)
         {
-            if (!force && _snapshotCache.TryGetValue(key, out var cached) && DateTime.Now - cached.FetchedAt < SnapshotCacheTtl)
+            if (!force && _snapshotCache.TryGetValue(key, out var cached) && cached.Proxy == proxy &&
+                DateTime.Now - cached.FetchedAt < SnapshotCacheTtl)
             {
                 return (new SnapshotResult(SnapshotStatus.Ok, cached.Snapshot), false);
             }
 
-            var cloudTask = _google.FetchSnapshotAsync(target, blob, core.Endpoint, core.UserAgent);
-            bool verifiedActive = target == _active?.Target && key != UnverifiedActiveKey;
+            var cloudTask = _network.For(proxy).FetchSnapshotAsync(target, blob, core.Endpoint, core.UserAgent);
+            // A pre-existing Desktop or CLI process may use a different network configuration.
+            bool verifiedActive = proxy.Length == 0 && target == _active?.Target && key != UnverifiedActiveKey;
             var local = verifiedActive
                 ? await AntigravityQuotaService.TryFetchAsync(core.ProcessIds, key)
                 : null;
@@ -509,11 +673,11 @@ namespace app
             }
             if (result.Status == SnapshotStatus.Ok && result.Snapshot != null)
             {
-                _snapshotCache[key] = (result.Snapshot, DateTime.Now);
+                _snapshotCache[key] = (result.Snapshot, DateTime.Now, proxy);
                 return (result, false);
             }
 
-            if (result.Status == SnapshotStatus.Failed && _snapshotCache.TryGetValue(key, out cached))
+            if (result.Status == SnapshotStatus.Failed && _snapshotCache.TryGetValue(key, out cached) && cached.Proxy == proxy)
             {
                 return (new SnapshotResult(SnapshotStatus.Ok, cached.Snapshot), true);
             }
@@ -522,6 +686,8 @@ namespace app
 
         private void ApplySnapshot(string key, SnapshotResult result, bool stale, string? activeKey, CoreInfo core)
         {
+            if (stale) _currentQuotas.Remove(key);
+            else _currentQuotas[key] = result;
             foreach (var profile in _profiles.Where(p => string.Equals(p.Email, key, StringComparison.OrdinalIgnoreCase)))
             {
                 RenderCard(_cards[profile.Target], result, stale);
@@ -531,8 +697,9 @@ namespace app
             {
                 string? message = result.Status switch
                 {
-                    SnapshotStatus.NeedsLogin => "Phiên hết hạn — đăng nhập lại",
-                    SnapshotStatus.RefreshUnavailable => "Cần đăng nhập lại hoặc cấu hình OAuth",
+                    SnapshotStatus.NeedsLogin => "Thử khôi phục phiên từ hồ sơ",
+                    SnapshotStatus.ProxyBlocked => "Đã dừng kết nối · Kiểm tra proxy",
+                    SnapshotStatus.RefreshUnavailable => "Chưa cấu hình tự làm mới OAuth",
                     SnapshotStatus.Failed => core.Running ? "Không tải được hạn mức" : "Không tải được (Antigravity đang tắt?)",
                     _ => null
                 };
@@ -557,48 +724,62 @@ namespace app
             return $"{Math.Max(1, span.Minutes)}m";
         }
 
+        private void Overview_SizeChanged(object sender, SizeChangedEventArgs e)
+        {
+            if (!e.WidthChanged) return;
+            bool stacked = e.NewSize.Width < 1050;
+            Grid.SetColumnSpan(SessionPanel, stacked ? 2 : 1);
+            SessionPanel.Margin = stacked ? new Thickness(0, 0, 0, 8) : new Thickness(0, 0, 10, 0);
+            Grid.SetRow(UsagePanels, stacked ? 1 : 0);
+            Grid.SetColumn(UsagePanels, stacked ? 0 : 1);
+            Grid.SetColumnSpan(UsagePanels, stacked ? 2 : 1);
+        }
+
         private void RenderActiveHeader(ActiveSession? active)
         {
+            ActiveLabel.Text = active == null ? "Phiên hiện tại" : active.Trusted ? "Đang sử dụng" : "Chưa xác minh";
+            ActivePlanChip.Visibility = Visibility.Collapsed;
+            RenderActivePanel(null, false, active == null ? "Chưa đăng nhập" : "Đang cập nhật…");
             if (active?.Email is { } email)
             {
                 TxtActiveEmail.Text = email;
-                TxtActiveEmail.ToolTip = active.Trusted ? null : "Chưa xác minh được với Google — email lấy từ session, có thể đã cũ";
+                TxtActiveEmail.ToolTip = active.Trusted ? email : $"{email} · Chưa xác minh được với Google";
                 TxtAvatarLetter.Text = GetAvatarBadge(email, true).label;
                 ActiveDot.Background = active.Trusted ? GoodBrush : WarnBrush;
             }
             else
             {
-                TxtActiveEmail.Text = active == null ? "Chưa có session" : "Không xác định được tài khoản";
+                TxtActiveEmail.Text = active == null ? "Chưa đăng nhập" : "Không xác định được tài khoản";
                 TxtActiveEmail.ToolTip = null;
                 TxtAvatarLetter.Text = "?";
                 ActiveDot.Background = active == null ? MutedBrush : WarnBrush;
             }
 
-            if (active == null)
-            {
-                ActivePlanChip.Visibility = Visibility.Collapsed;
-            }
         }
 
         private void RenderActivePanel(AccountSnapshot? snapshot, bool stale, string? message)
         {
-            RenderGauge(TxtGemWPct, PbGemW, TxtGemWReset, snapshot?.Gemini?.Weekly, weekly: true, message, stale);
-            RenderGauge(TxtGem5Pct, PbGem5, TxtGem5Reset, snapshot?.Gemini?.FiveHour, weekly: false, message, stale);
-            RenderGauge(TxtTpWPct, PbTpW, TxtTpWReset, snapshot?.ThirdParty?.Weekly, weekly: true, message, stale);
-            RenderGauge(TxtTp5Pct, PbTp5, TxtTp5Reset, snapshot?.ThirdParty?.FiveHour, weekly: false, message, stale);
+            RenderGauge(GemWeek, snapshot?.Gemini?.Weekly, weekly: true, message, stale);
+            RenderGauge(GemShort, snapshot?.Gemini?.FiveHour, weekly: false, message, stale);
+            RenderGauge(TpWeek, snapshot?.ThirdParty?.Weekly, weekly: true, message, stale);
+            RenderGauge(TpShort, snapshot?.ThirdParty?.FiveHour, weekly: false, message, stale);
         }
 
-        private static void RenderGauge(TextBlock pctText, ProgressBar bar, TextBlock resetText, QuotaWindow? window, bool weekly, string? message, bool stale)
+        private static void RenderGauge(QuotaMeter gauge, QuotaWindow? window, bool weekly, string? message, bool stale)
         {
+            var pctText = gauge.Percent;
+            var bar = gauge.Bar;
+            var resetText = gauge.Reset;
             resetText.ToolTip = null;
             resetText.Foreground = MutedBrush;
 
             if (window is not { } w)
             {
-                pctText.Text = "--";
+                pctText.Text = "—";
                 pctText.Foreground = MutedBrush;
                 bar.Value = 0;
                 resetText.Text = message ?? "Không có dữ liệu";
+                resetText.ToolTip = resetText.Text;
                 return;
             }
 
@@ -636,14 +817,15 @@ namespace app
             else if (w.ResetLocal is { } reset && reset > DateTime.Now)
             {
                 string at = weekly ? reset.ToString("dd/MM HH:mm", CultureInfo.InvariantCulture) : reset.ToString("HH:mm", CultureInfo.InvariantCulture);
-                text = $"Reset {FormatCountdown(reset - DateTime.Now)} · {at}";
+                text = $"Còn {FormatCountdown(reset - DateTime.Now)} · {at}";
             }
             else
             {
-                text = w.Percent >= 99.95 ? "Đầy 100%" : "Reset: --";
+                text = w.Percent >= 99.95 ? "Hạn mức đầy" : "Chưa rõ giờ đặt lại";
             }
 
             resetText.Text = stale ? text + " (cũ)" : text;
+            resetText.ToolTip ??= resetText.Text;
         }
 
         private static void RenderPlanChip(Border chip, TextBlock text, PlanInfo? plan)
@@ -723,15 +905,24 @@ namespace app
         {
             card.ThirdPartyLine.Visibility = Visibility.Visible;
             card.ResetLine.Foreground = SubtleBrush;
+            bool expired = result.Status is SnapshotStatus.RefreshUnavailable or SnapshotStatus.NeedsLogin;
+            card.RecoverButton.Visibility = expired ? Visibility.Visible : Visibility.Collapsed;
+            card.NormalAction.Visibility = expired ? Visibility.Collapsed : Visibility.Visible;
 
             switch (result.Status)
             {
+                case SnapshotStatus.ProxyBlocked:
+                    card.GeminiLine.Text = "Đã dừng kết nối · Kiểm tra proxy";
+                    card.GeminiLine.Foreground = BadBrush;
+                    card.ThirdPartyLine.Visibility = Visibility.Collapsed;
+                    card.ResetLine.Text = "";
+                    return;
                 case SnapshotStatus.RefreshUnavailable:
                 case SnapshotStatus.NeedsLogin:
                     card.GeminiLine.Inlines.Clear();
                     card.GeminiLine.Inlines.Add(new Run(result.Status == SnapshotStatus.RefreshUnavailable
-                        ? "Cần đăng nhập lại hoặc cấu hình OAuth để tự làm mới phiên."
-                        : "Phiên hết hạn — cần đăng nhập lại tài khoản này") { Foreground = WarnBrush });
+                        ? "Chưa cấu hình tự làm mới OAuth"
+                        : "Phiên đã hết hạn") { Foreground = WarnBrush });
                     card.ThirdPartyLine.Visibility = Visibility.Collapsed;
                     card.ResetLine.Text = "";
                     return;
@@ -755,6 +946,9 @@ namespace app
         {
             var selected = SelectedProfiles().ToDictionary(p => p.Target, p => p.Email, StringComparer.OrdinalIgnoreCase);
             _profiles = profiles;
+            var emails = profiles.Select(p => p.Email).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            foreach (string key in _currentQuotas.Keys.Where(k => !emails.Contains(k)).ToArray())
+                _currentQuotas.Remove(key);
             _cards.Clear();
             foreach (var entry in profiles)
             {
@@ -776,11 +970,21 @@ namespace app
         {
             ProfilesContainer.Children.Clear();
             _groupSelectors.Clear();
-            if (_profiles.Count == 0)
+            _visibleProfiles.Clear();
+            var byTarget = _profiles.ToDictionary(p => p.Target, StringComparer.OrdinalIgnoreCase);
+            var rows = Filters.Apply(_profiles.Select(p => new ProfileListItem(
+                p.Target, p.Email, _catalog.Get(p.Target), _currentQuotas.GetValueOrDefault(p.Email))).ToArray());
+            var visibleTargets = rows.Select(r => r.Target).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            foreach (var (target, card) in _cards)
+                if (!visibleTargets.Contains(target)) card.Selector.IsChecked = false;
+
+            if (rows.Length == 0)
             {
                 ProfilesContainer.Children.Add(new TextBlock
                 {
-                    Text = "Chưa có tài khoản nào được lưu. Bấm “Lưu tài khoản” để thêm phiên hiện tại.",
+                    Text = _profiles.Count == 0
+                        ? "Bấm “Thêm Gmail” để đăng nhập hoặc “Lưu hiện tại” để giữ phiên đang dùng."
+                        : "Không tìm thấy tài khoản phù hợp. Bấm “Đặt lại” để xem tất cả.",
                     Foreground = LabelBrush,
                     TextAlignment = TextAlignment.Center,
                     Margin = new Thickness(12, 32, 12, 12)
@@ -790,7 +994,7 @@ namespace app
             // Reuse the existing controls so regrouping never restarts a quota request or loses its result.
             var mode = GroupByDate.IsChecked == true ? ProfileGrouping.CreatedOn :
                 GroupByTag.IsChecked == true ? ProfileGrouping.Tag : ProfileGrouping.None;
-            foreach (var group in _catalog.Group(_profiles.Select(p => p.Target), mode))
+            foreach (var group in _catalog.Group(rows.Select(r => r.Target), mode))
             {
                 if (group.Title != null)
                 {
@@ -812,18 +1016,26 @@ namespace app
                 }
                 foreach (string target in group.Targets)
                 {
-                    var card = _cards[target];
-                    card.SetDetails(_catalog.Get(target));
-                    ProfilesContainer.Children.Add(card);
+                    _visibleProfiles.Add(byTarget[target]);
+                    RefreshCardDetails(target);
+                    ProfilesContainer.Children.Add(_cards[target]);
                 }
             }
             UpdateSelection();
         }
 
-        internal IEnumerable<ProfileEntry> SelectedProfiles() =>
-            _profiles.Where(p => _cards[p.Target].Selector.IsChecked == true);
+        private void RefreshCardDetails(string target)
+        {
+            if (!_cards.TryGetValue(target, out var card)) return;
+            var details = _catalog.Get(target);
+            card.SetDetails(details, details.Session?.Proxy is { } proxy && _pendingProxyTests.Contains((target, proxy)));
+        }
 
-        private void SelectAll_Click(object sender, RoutedEventArgs e) => ToggleSelection(_cards.Keys);
+        internal IEnumerable<ProfileEntry> SelectedProfiles() =>
+            _visibleProfiles.Where(p => _cards[p.Target].Selector.IsChecked == true);
+
+        private void SelectAll_Click(object sender, RoutedEventArgs e) =>
+            ToggleSelection(_visibleProfiles.Select(p => p.Target).ToArray());
 
         private void ToggleSelection(IReadOnlyCollection<string> targets)
         {
@@ -838,12 +1050,14 @@ namespace app
             static bool? State(int count, int total) => count == 0 ? false : count == total ? true : null;
 
             int count = SelectedProfiles().Count();
-            SelectAll.IsEnabled = _profiles.Count > 0;
-            SelectAll.IsChecked = State(count, _profiles.Count);
+            SelectAll.IsEnabled = _visibleProfiles.Count > 0;
+            SelectAll.IsChecked = State(count, _visibleProfiles.Count);
+            SelectAll.ToolTip = $"Chọn các dòng đang hiển thị ({_visibleProfiles.Count} / {_profiles.Count})";
             foreach (var (selector, targets) in _groupSelectors)
                 selector.IsChecked = State(targets.Count(t => _cards[t].Selector.IsChecked == true), targets.Count);
 
-            TxtProfileCount.Text = $"Đã chọn {count} / {_profiles.Count}";
+            TxtProfileCount.Text = $"Đã chọn {count} / {_visibleProfiles.Count}";
+            BtnCopyEmails.IsEnabled = count > 0;
             BtnTagSelected.IsEnabled = count > 0;
             BtnExportSelected.IsEnabled = !_isActionBusy && count > 0;
             BtnExportSelected.Content = $"Xuất JSON ({count})";
@@ -851,6 +1065,22 @@ namespace app
 
         private void BtnTagSelected_Click(object sender, RoutedEventArgs e) =>
             EditProfiles(SelectedProfiles().ToList());
+
+        private void BtnCopyEmails_Click(object sender, RoutedEventArgs e)
+        {
+            if (_isActionBusy) return;
+            var emails = SelectedProfiles().Select(p => p.Email).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            if (emails.Length == 0) return;
+            try
+            {
+                Clipboard.SetText(string.Join(Environment.NewLine, emails));
+                ShowOkStatus($"Đã sao chép {emails.Length} địa chỉ email.");
+            }
+            catch (ExternalException)
+            {
+                ShowErrorStatus("Không truy cập được bộ nhớ tạm. Hãy thử lại.");
+            }
+        }
 
         private void EditProfiles(IReadOnlyList<ProfileEntry> entries)
         {
@@ -862,10 +1092,10 @@ namespace app
                     .Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.CurrentCultureIgnoreCase).ToList();
                 var editor = new ProfileEditor(
                     entries.Count == 1 ? entries[0].Email : $"{entries.Count} tài khoản đã chọn",
-                    entries.Count == 1 ? _catalog.Get(entries[0].Target) : null, tags) { Owner = this };
+                    entries.Count == 1 ? _catalog.Get(entries[0].Target) : null, tags, allowNote: true) { Owner = this };
                 if (editor.ShowDialog() != true) return;
                 foreach (var entry in entries)
-                    _catalog.Edit(entry.Target, editor.GroupTag, editor.CorrectedDate);
+                    _catalog.Edit(entry.Target, editor.GroupTag, editor.CorrectedDate, editor.Note);
                 ShowGroups();
                 ShowOkStatus($"Đã cập nhật {entries.Count} tài khoản.");
                 SaveCatalog();
@@ -878,13 +1108,18 @@ namespace app
 
         private void SaveCatalog()
         {
+            if (!_catalog.CanPersist)
+            {
+                ShowErrorStatus("Không đọc được profiles.json. Thay đổi chỉ có trong phiên này.");
+                return;
+            }
             try
             {
                 _catalog.Save();
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                ShowErrorStatus($"Chưa lưu được ngày tạo và nhóm trên máy. {ex.Message}");
+                ShowErrorStatus($"Chưa lưu được thông tin hồ sơ trên máy. {ex.Message}");
             }
         }
 
@@ -897,6 +1132,7 @@ namespace app
         private ProfileCard BuildCard(ProfileEntry entry, bool selected)
         {
             var card = new ProfileCard();
+            if (CompactMode.IsChecked == true) card.SetCompact(true);
             bool isActive = IsLiveAccount(entry);
             var badge = GetAvatarBadge(entry.Email, isActive);
             card.Avatar.Background = badge.bg;
@@ -910,32 +1146,57 @@ namespace app
             card.Selector.IsChecked = selected;
             card.Selector.ToolTip = $"Chọn {entry.Email}";
             card.Selector.Click += (_, _) => UpdateSelection();
+            card.FavoriteButton.Click += (_, _) =>
+            {
+                if (_isActionBusy) return;
+                _catalog.ToggleFavorite(entry.Target);
+                ShowGroups();
+                ShowOkStatus(_catalog.Get(entry.Target).Favorite
+                    ? $"Đã đánh dấu sao cho {entry.Email}." : $"Đã bỏ dấu sao cho {entry.Email}.");
+                SaveCatalog();
+            };
             card.EditButton.Click += (_, _) => EditProfiles([entry]);
             card.ActiveBadge.Visibility = isActive ? Visibility.Visible : Visibility.Collapsed;
             card.SwitchButton.Visibility = isActive ? Visibility.Collapsed : Visibility.Visible;
-            card.SwitchButton.Click += async (_, _) =>
+            card.TestButton.ToolTip = $"Chọn model và gửi test bằng phiên agy của {entry.Email}";
+            card.TestButton.Click += (_, _) => TestProfile(entry);
+            card.ProxyTestButton.Click += async (_, _) => await TestProxyAsync(entry);
+            card.SessionButton.Click += async (_, _) => await OpenSessionAsync(entry);
+            async void SwitchOrRecover(object sender, RoutedEventArgs args)
             {
                 try
                 {
                     await SwitchToAccountAsync(entry);
                 }
+                catch (SessionExpiredException ex)
+                {
+                    ShowErrorStatus($"Chưa chuyển sang {entry.Email}. {ex.Message}");
+                    if (MessageBox.Show(this, $"{ex.Message}\nĐã kiểm tra phiên lưu và bản dự phòng của {entry.Email}.\n\nMở đăng nhập lại cho tài khoản này?",
+                            "Khôi phục phiên", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No)
+                        == MessageBoxResult.Yes)
+                        await AddProfileAsync(signIn: true, reauthenticate: entry.Email);
+                }
                 catch (Exception ex)
                 {
                     ShowErrorStatus($"Lỗi đổi tài khoản: {ex.Message}");
                 }
-            };
+            }
+            card.SwitchButton.Click += SwitchOrRecover;
+            card.RecoverButton.Click += SwitchOrRecover;
             card.ExportButton.Click += (_, _) => ExportProfiles([entry]);
             card.DeleteButton.Click += async (_, _) =>
             {
                 if (_isActionBusy) return;
                 var answer = MessageBox.Show(this,
-                    $"Xóa {entry.Email} khỏi danh sách?\nToken đã lưu của tài khoản này sẽ bị xóa khỏi Windows Credential Manager (phiên Antigravity đang chạy không bị ảnh hưởng).",
+                    $"Xóa {entry.Email} khỏi danh sách?\nPhiên đã lưu và bản dự phòng sẽ bị xóa khỏi Windows Credential Manager. Phiên Antigravity đang chạy vẫn được giữ.",
                     "Xóa tài khoản", MessageBoxButton.YesNo, MessageBoxImage.Warning);
                 if (answer != MessageBoxResult.Yes) return;
 
                 SetActionBusy(true);
                 try
                 {
+                    await FinishRefreshAsync();
+                    _sessions.Forget(entry.Target);
                     if (!WinCredNative.Delete(entry.Target))
                     {
                         ShowErrorStatus($"Không xóa được {entry.Email} khỏi Windows Credential Manager.");
@@ -1044,40 +1305,238 @@ namespace app
 
         #region Actions
 
-        private async void BtnAddCurrent_Click(object sender, RoutedEventArgs e)
+        private async Task TestProxyAsync(ProfileEntry entry)
+        {
+            var proxy = _catalog.Get(entry.Target).Session?.Proxy;
+            if (_isActionBusy || string.IsNullOrWhiteSpace(proxy) || !_pendingProxyTests.Add((entry.Target, proxy))) return;
+            try
+            {
+                RefreshCardDetails(entry.Target);
+                var result = await ProxyTestService.Default.TestAsync(proxy, _closing.Token);
+                if (_catalog.TryRecordProxyTest(entry.Target, proxy, result)) SaveCatalog();
+            }
+            catch (OperationCanceledException) when (_closing.IsCancellationRequested) { }
+            catch (Exception)
+            {
+                ShowErrorStatus("Không thể kiểm tra proxy. Hãy kiểm tra cấu hình trong Mở phiên.");
+            }
+            finally
+            {
+                _pendingProxyTests.Remove((entry.Target, proxy));
+                if (!_closing.IsCancellationRequested) RefreshCardDetails(entry.Target);
+            }
+        }
+
+        private void SaveDialogProxyCheck(string target, SessionDialog dialog)
+        {
+            if (dialog.LastProxyCheck is not { } test || !_catalog.TryRecordProxyTest(target, test.Proxy, test.Result)) return;
+            SaveCatalog();
+            RefreshCardDetails(target);
+        }
+
+        private async Task OpenSessionAsync(ProfileEntry entry)
+        {
+            if (_isActionBusy) return;
+            SetActionBusy(true);
+            bool pinned = Topmost;
+            try
+            {
+                // The separate browser, console and Windows user prompt must be reachable.
+                await FinishRefreshAsync();
+                Topmost = false;
+                var dialog = new SessionDialog(SessionLaunch.AccountKey(entry.Email),
+                    _catalog.Get(entry.Target).Session, entry.Email, options =>
+                    {
+                        if (!_profiles.Any(p => p.Target == entry.Target && p.Email == entry.Email))
+                            throw new InvalidOperationException("Hồ sơ đã thay đổi. Đóng cửa sổ và chọn lại tài khoản.");
+                        if (!_catalog.CanPersist)
+                            throw new InvalidOperationException("Không đọc được profiles.json để lưu cấu hình.");
+                        SetNetworkPreferences(entry.Target, options);
+                        RefreshCardDetails(entry.Target);
+                    }) { Owner = this, CurrentProxy = CurrentProxy };
+                dialog.ShowDialog();
+                SaveDialogProxyCheck(entry.Target, dialog);
+                if (dialog.OpenedWindow && pinned) WindowState = WindowState.Minimized;
+            }
+            catch (Exception ex)
+            {
+                ShowErrorStatus($"Không mở được phiên. {ex.Message}");
+            }
+            finally
+            {
+                Topmost = pinned;
+                SetActionBusy(false);
+            }
+        }
+
+        private void TestProfile(ProfileEntry entry)
         {
             if (_isActionBusy) return;
             SetActionBusy(true);
             try
             {
-                TxtStatus.Text = "Đang xác minh tài khoản với Google...";
-                TxtStatus.Foreground = Brushes.SkyBlue;
-
-                var live = LiveCredential.Read();
-                var (email, profile) = await live.PrepareBackupAsync(_google.VerifyEmailAsync, LiveCredential.Read);
-                string targetName = GoogleAccountService.ProfileTargetFor(email);
-                if (!WinCredNative.Write(targetName, CredUser, profile, out int win32Err))
+                string proxy = Routes().Resolve(entry.Target, entry.Blob, entry.Email);
+                var cli = AntigravityCli.ForModelTest(proxy);
+                Task<CliResponse> Run(string[] args, CancellationToken token)
                 {
-                    ShowErrorStatus($"Lỗi: Không thể ghi vào Windows Credential (Win32={win32Err})");
+                    if (CurrentProxy() is { Length: > 0 } current && current != proxy)
+                        throw new ProxyFailure("Phiên hiện tại có proxy khác. Hãy đổi sang đúng tài khoản để test.");
+                    return cli.RunAsync(args, token);
+                }
+                var service = new ModelTestService(Run, _modelLists, proxy);
+                var dialog = new ModelTestDialog(service, entry.Email, _catalog.Get(entry.Target).LastTest) { Owner = this };
+                if (dialog.ShowDialog() != true || dialog.Result is not { } result) return;
+
+                // A refresh already in progress can replace the rows while the dialog is open.
+                if (!_cards.TryGetValue(entry.Target, out var card) ||
+                    !string.Equals(card.Email.Text, entry.Email, StringComparison.OrdinalIgnoreCase))
+                {
+                    ShowErrorStatus("Hồ sơ đã thay đổi. Không lưu kết quả test.");
                     return;
                 }
-                ShowOkStatus($"✓ Đã lưu tài khoản {email} vào danh sách!");
-                RememberNewProfile(targetName);
-                try
+
+                RecordTest(entry, result);
+            }
+            catch (Exception ex)
+            {
+                ShowErrorStatus($"Không thể test model. {ex.Message}");
+            }
+            finally
+            {
+                SetActionBusy(false);
+            }
+        }
+
+        internal void RecordTest(ProfileEntry entry, ModelTestResult result)
+        {
+            _catalog.RecordTest(entry.Target, result);
+            ShowGroups();
+            string summary = $"{entry.Email} · {result.Model} · {result.DurationMs / 1000.0:0.##} s";
+            if (result.Error == null) ShowOkStatus($"✓ Test OK · {summary}");
+            else
+            {
+                string hidden = Filters.HideTestErrors.IsChecked == true ? " · Đã ẩn khỏi danh sách" : "";
+                ShowErrorStatus($"Test lỗi · {summary}{hidden}\n{result.Error}");
+            }
+            SaveCatalog();
+        }
+
+        private bool PreviouslyVerified(string target, string? blob) =>
+            blob != null && _profiles.Any(p => p.Verified && p.Blob == blob &&
+                string.Equals(p.Target, target, StringComparison.OrdinalIgnoreCase));
+
+        private async Task<(string Email, string Profile)> SaveCurrentProfileAsync(
+            LiveCredential live, string? expectedEmail, SessionPreferences? options, CancellationToken token)
+        {
+            var resolved = live.Blob == null ? "" : Routes().Resolve(live.Target, live.Blob, expectedEmail ?? KnownLiveEmail(live.Blob));
+            var proxy = options?.Proxy ?? resolved;
+            if (resolved.Length > 0 && proxy.Length == 0)
+                throw new ProxyFailure("Phiên này đã có proxy. Đã dừng để tránh kết nối trực tiếp.");
+            string? known = expectedEmail ?? (live.Blob == null ? null : KnownLiveEmail(live.Blob));
+            var original = known == null ? null : WinCredNative.Read(GoogleAccountService.ProfileTargetFor(known));
+            var google = _network.For(proxy);
+            var (email, profile) = await live.PrepareBackupAsync(
+                google.CheckSessionAsync, LiveCredential.Read, expectedEmail).WaitAsync(token);
+            token.ThrowIfCancellationRequested();
+            string targetName = GoogleAccountService.ProfileTargetFor(email);
+            string? previous = WinCredNative.Read(targetName);
+            if (string.Equals(known, email, StringComparison.OrdinalIgnoreCase) && previous != original)
+                throw new InvalidOperationException("Hồ sơ đã thay đổi trong lúc sao lưu. Hãy làm mới và thử lại.");
+            if (options != null) SetNetworkPreferences(targetName, options);
+            _sessions.SaveVerified(email, profile, previous, PreviouslyVerified(targetName, previous));
+            RememberNewProfile(targetName);
+            return (email, profile);
+        }
+
+        private async Task<(string Email, string Profile)?> BackupBeforeLeavingAsync(
+            LiveCredential live, string? expectedEmail, CancellationToken token)
+        {
+            if (live.Blob == null) return null;
+            try
+            {
+                return await SaveCurrentProfileAsync(live, expectedEmail, null, token);
+            }
+            catch (SessionExpiredException)
+            {
+                // Never replace a usable saved session with an expired live copy.
+                // We can leave it if this grant is already accounted for in its own slot.
+                var refresh = GoogleAccountService.ParseBlob(live.Blob).RefreshToken;
+                if (refresh != null && _profiles.Any(p =>
+                    (expectedEmail == null || string.Equals(expectedEmail, p.Email, StringComparison.OrdinalIgnoreCase)) &&
+                    _sessions.ContainsGrant(p.Target, refresh)))
+                    return null;
+                throw new InvalidOperationException("Phiên hiện tại đã hết hạn và chưa có bản lưu tương ứng. Đã dừng để giữ phiên này.");
+            }
+        }
+
+        private async void BtnAddGmail_Click(object sender, RoutedEventArgs e) => await AddProfileAsync(signIn: true);
+        private async void BtnAddCurrent_Click(object sender, RoutedEventArgs e) => await AddProfileAsync(signIn: false);
+
+        private async Task AddProfileAsync(bool signIn, string? reauthenticate = null)
+        {
+            if (_isActionBusy) return;
+            SetActionBusy(true);
+            bool pinned = Topmost;
+            string? savedEmail = null;
+            try
+            {
+                await FinishRefreshAsync();
+                if (signIn)
                 {
-                    await RefreshAllAsync(true);
+                    Topmost = false;
+                    var before = LiveCredential.Read();
+                    var dialog = new SessionDialog(_catalog, async (email, options, token) =>
+                    {
+                        savedEmail = (await SaveCurrentProfileAsync(LiveCredential.Read(), email, options, token)).Email;
+                    }, reauthenticate)
+                    {
+                        Owner = this,
+                        CurrentProxy = CurrentProxy,
+                        BeforeLogout = async (email, token) =>
+                        {
+                            var live = LiveCredential.Read();
+                            if (live.Blob == null || LiveProxy(live) != LiveProxy(before) || !before.SameSession(live))
+                                throw new InvalidOperationException("Phiên hiện tại đã thay đổi. Hãy đóng cửa sổ và thử lại.");
+                            await BackupBeforeLeavingAsync(live, email, token);
+                            if (!live.SameSession(LiveCredential.Read()))
+                                throw new InvalidOperationException("Phiên vừa thay đổi. Đã dừng trước khi đăng xuất.");
+                        }
+                    };
+                    dialog.ShowDialog();
+                    Topmost = pinned;
+                    if (savedEmail != null) SaveDialogProxyCheck(GoogleAccountService.ProfileTargetFor(savedEmail), dialog);
+                    // Canceling after a confirmed logout may also change the live header.
+                    if (savedEmail == null && before.SameSession(LiveCredential.Read())) return;
+                    if (savedEmail == null && dialog.PendingLogin is { Options.Proxy.Length: > 0 } attempt &&
+                        LiveCredential.Read().Blob != null)
+                    {
+                        // OAuth may finish just before cancellation or the proxy may fail at verification.
+                        // Keep only the routing policy for the new live identity, never an unverified profile.
+                        SetNetworkPreferences(GoogleAccountService.ProfileTargetFor(attempt.Email), attempt.Options);
+                    }
                 }
-                catch (Exception ex)
+                else
                 {
-                    ShowErrorStatus($"Đã lưu {email} nhưng chưa làm mới được danh sách. {ex.Message}");
+                    TxtStatus.Text = "Đang xác minh tài khoản với Google…";
+                    TxtStatus.Foreground = Brushes.SkyBlue;
+                    savedEmail = (await SaveCurrentProfileAsync(LiveCredential.Read(), null, null, _closing.Token)).Email;
+                }
+                if (savedEmail != null) ShowOkStatus($"✓ Đã lưu phiên và bản dự phòng của {savedEmail}.");
+                await RefreshAllAsync(true);
+                if (savedEmail != null && _cards.TryGetValue(GoogleAccountService.ProfileTargetFor(savedEmail), out var card))
+                {
+                    if (card.IsVisible) card.BringIntoView();
+                    else if (TxtStatus.Foreground == Brushes.LightGreen) TxtStatus.Text += " Bộ lọc đang ẩn tài khoản này.";
                 }
             }
             catch (Exception ex)
             {
-                ShowErrorStatus($"Lỗi lưu tài khoản: {ex.Message}");
+                ShowErrorStatus(savedEmail == null ? $"Lỗi khi thêm tài khoản. {ex.Message}"
+                    : $"Đã lưu {savedEmail} nhưng chưa làm mới được danh sách. {ex.Message}");
             }
             finally
             {
+                Topmost = pinned;
                 SetActionBusy(false);
             }
         }
@@ -1090,48 +1549,59 @@ namespace app
             {
                 TxtStatus.Text = $"Đang chuyển sang {entry.Email}...";
                 TxtStatus.Foreground = Brushes.SkyBlue;
+                await FinishRefreshAsync();
 
-                // 1. Never overwrite a live session if its backup failed.
+                // A running client keeps the environment it started with after a Windows session switch.
                 var live = LiveCredential.Read();
-                if (live.Blob != null)
+                var currentProxy = LiveProxy(live);
+                if (!string.Equals(GoogleAccountService.EmailFromTarget(entry.Target), entry.Email, StringComparison.OrdinalIgnoreCase) ||
+                    !_profiles.Any(p => p.Target == entry.Target && p.Email == entry.Email))
+                    throw new InvalidOperationException("Hồ sơ đã thay đổi. Hãy làm mới và chọn lại.");
+                var routes = Routes();
+                string? primary = WinCredNative.Read(entry.Target);
+                var targetProxy = routes.Resolve(entry.Target, primary ?? "", entry.Email);
+                bool guarded = targetProxy.Length != 0 || currentProxy.Length != 0;
+                if (guarded)
                 {
-                    var (curEmail, backup) = await live.PrepareBackupAsync(_google.VerifyEmailAsync, LiveCredential.Read);
-                    if (!curEmail.Equals(entry.Email, StringComparison.OrdinalIgnoreCase))
-                    {
-                        string savedTarget = GoogleAccountService.ProfileTargetFor(curEmail);
-                        if (!WinCredNative.Write(savedTarget, CredUser, backup, out int backupError))
-                        {
-                            ShowErrorStatus($"Không thể sao lưu phiên hiện tại (Win32={backupError}). Chưa đổi tài khoản.");
-                            return;
-                        }
-                        RememberNewProfile(savedTarget);
-                    }
+                    await AccountNetwork.RequireProxyAsync(targetProxy, _closing.Token);
+                    if (await Task.Run(UserProcesses.HasSharedClient))
+                        throw new ProxyFailure("Đóng Antigravity và agy trước khi đổi phiên có proxy. Sau đó dùng Mở phiên để khởi động đúng proxy.");
                 }
 
-                // 2. Target slot with a fresh access token
-                string? targetBlob = WinCredNative.Read(entry.Target);
-                if (string.IsNullOrEmpty(targetBlob))
-                {
-                    ShowErrorStatus("Lỗi: Không tìm thấy profile đích!");
-                    return;
-                }
+                // 1. A failed backup always stops the switch. A successful one may already
+                // be the requested identity (repairing the current account).
+                var token = _closing.Token;
+                var saved = await BackupBeforeLeavingAsync(live, null, token);
+                bool same = saved != null && string.Equals(saved.Value.Email, entry.Email, StringComparison.OrdinalIgnoreCase);
+                if (same) primary = saved!.Value.Profile;
 
-                var (accessToken, freshBlob, needsLogin) = await _google.GetAccessTokenAsync(entry.Target, targetBlob);
-                if (accessToken == null)
+                // 2. Validate the actual target, including the identity returned by Google.
+                // A failed proxy or transport check must never try a second route.
+                async Task<SessionCheck> VerifyAsync(string blob)
                 {
-                    ShowErrorStatus(needsLogin || !_google.CanRefresh
-                        ? $"Phiên của {entry.Email} đã hết hạn — đăng nhập lại tài khoản này trong Antigravity rồi bấm Lưu."
-                        : "Không làm mới được phiên đích. Kiểm tra mạng rồi thử lại.");
-                    return;
+                    if (routes.Resolve(entry.Target, blob, entry.Email) != targetProxy)
+                        throw new ProxyFailure("Proxy của bản lưu không khớp. Đã dừng khôi phục.");
+                    if (same && blob == primary && targetProxy == currentProxy)
+                        return new SessionCheck(SnapshotStatus.Ok, blob, entry.Email);
+                    return await _network.For(targetProxy).CheckSessionAsync(entry.Target, blob);
                 }
-                targetBlob = live.PrepareForSwitch(freshBlob, entry.Email);
+                var (check, recovered) = await _sessions.ResolveAsync(entry.Email, primary, VerifyAsync).WaitAsync(token);
+                if (check.CanRetry) throw new SessionExpiredException(check.Status);
+                if (check.Status != SnapshotStatus.Ok)
+                    throw new InvalidOperationException("Chưa xác minh được với Google. Kiểm tra kết nối rồi thử lại.");
+                string targetBlob = live.PrepareForSwitch(check.Blob, entry.Email);
 
                 // 3. Write only to the same entry we backed up, even if migration happened mid-switch.
-                if (!live.SameSession(LiveCredential.Read()))
+                if (guarded && await Task.Run(UserProcesses.HasSharedClient))
+                    throw new ProxyFailure("Ứng dụng dùng chung phiên vừa mở. Đã dừng đổi tài khoản.");
+                token.ThrowIfCancellationRequested();
+                var current = LiveCredential.Read();
+                if (live.Target != current.Target || live.Blob != current.Blob)
                 {
                     ShowErrorStatus("Phiên Antigravity đã thay đổi. Hãy thử lại.");
                     return;
                 }
+                _sessions.SaveVerified(entry.Email, check.Blob, primary, PreviouslyVerified(entry.Target, primary), recovered);
                 if (!WinCredNative.Write(live.Target, live.UserName, targetBlob, out int win32Err))
                 {
                     ShowErrorStatus($"Lỗi: Không thể cập nhật phiên Antigravity (Win32={win32Err})");
@@ -1139,11 +1609,12 @@ namespace app
                 }
 
                 // 4. Restart language_server so Antigravity picks up the new session
-                foreach (var lsProc in Process.GetProcessesByName("language_server"))
+                string userSid = SessionLaunch.WindowsSid();
+                foreach (var lsProc in guarded ? Array.Empty<Process>() : Process.GetProcessesByName("language_server"))
                 {
                     try
                     {
-                        lsProc.Kill();
+                        if (UserProcesses.Owns(lsProc, userSid)) lsProc.Kill();
                     }
                     catch { }
                     finally
@@ -1157,9 +1628,10 @@ namespace app
                 // Wait for Antigravity Electron to restart language_server and reconnect
                 await Task.Delay(2500);
                 await RefreshAllAsync(true);
+                if (TxtStatus.Foreground == Brushes.Tomato) return;
                 if (_active is { Trusted: true } && _active.Target == live.Target &&
                     string.Equals(_active.Email, entry.Email, StringComparison.OrdinalIgnoreCase))
-                    ShowOkStatus($"✓ Đang chạy trên {entry.Email}");
+                    ShowOkStatus(recovered ? $"✓ Đã khôi phục và chuyển sang {entry.Email}." : $"✓ Đang chạy trên {entry.Email}");
                 else
                     ShowErrorStatus("Chưa xác nhận được phiên mới. Hãy làm mới để kiểm tra lại.");
             }
