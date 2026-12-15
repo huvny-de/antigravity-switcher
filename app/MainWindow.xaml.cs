@@ -64,6 +64,7 @@ namespace app
         public MainWindow()
         {
             InitializeComponent();
+            InitializeUpdates();
             Closed += (_, _) =>
             {
                 _closing.Cancel();
@@ -348,16 +349,23 @@ namespace app
         private void SetNetworkPreferences(string target, SessionPreferences options)
         {
             var previous = _catalog.Get(target).Session;
+            bool created = ProxyVault.Windows.Persist(options);
             _catalog.SetSessionPreferences(target, options);
             try { _catalog.Save(); }
             catch
             {
                 // Failed removal must never switch this account to direct traffic.
                 if (!string.IsNullOrEmpty(previous?.Proxy)) _catalog.SetSessionPreferences(target, previous);
+                if (created) ProxyVault.Windows.Forget(options.ProxyAuthId);
                 throw;
             }
-            if (previous?.Proxy != options.Proxy)
+            if (previous?.Route != options.Route)
             {
+                if (previous?.ProxyAuthId != null && previous.ProxyAuthId != options.ProxyAuthId)
+                {
+                    _network.Forget(previous.Route);
+                    ProxyVault.Windows.Forget(previous.ProxyAuthId);
+                }
                 var email = GoogleAccountService.EmailFromTarget(target);
                 if (email != null)
                 {
@@ -598,7 +606,7 @@ namespace app
             {
                 _sessions.Forget(target);
                 WinCredNative.Delete(target);
-                _catalog.Rename(target, correctTarget);
+                RenameSavedProfile(target, correctTarget);
                 notes.Add($"gộp slot trùng {wrongName} → {verifiedEmail}");
                 return (correctTarget, blob, true);
             }
@@ -611,9 +619,21 @@ namespace app
 
             _sessions.Forget(target);
             WinCredNative.Delete(target);
-            _catalog.Rename(target, correctTarget);
+            RenameSavedProfile(target, correctTarget);
             notes.Add($"đổi tên slot {wrongName} → {verifiedEmail} (token bên trong là của {verifiedEmail})");
             return (correctTarget, movedBlob, false);
+        }
+
+        private void RenameSavedProfile(string source, string destination)
+        {
+            var previous = _catalog.Get(source).Session;
+            _catalog.Rename(source, destination);
+            if (previous?.ProxyAuthId != null && previous.ProxyAuthId != _catalog.Get(destination).Session?.ProxyAuthId)
+            {
+                _catalog.Save();
+                _network.Forget(previous.Route);
+                ProxyVault.Windows.Forget(previous.ProxyAuthId);
+            }
         }
 
         /// <summary>Copies the live session's tokens into its own slot when they are newer (Antigravity refreshes/rotates them).</summary>
@@ -1028,7 +1048,7 @@ namespace app
         {
             if (!_cards.TryGetValue(target, out var card)) return;
             var details = _catalog.Get(target);
-            card.SetDetails(details, details.Session?.Proxy is { } proxy && _pendingProxyTests.Contains((target, proxy)));
+            card.SetDetails(details, details.Session?.Route is { } proxy && _pendingProxyTests.Contains((target, proxy)));
         }
 
         internal IEnumerable<ProfileEntry> SelectedProfiles() =>
@@ -1117,7 +1137,7 @@ namespace app
             {
                 _catalog.Save();
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
             {
                 ShowErrorStatus($"Chưa lưu được thông tin hồ sơ trên máy. {ex.Message}");
             }
@@ -1171,7 +1191,7 @@ namespace app
                 catch (SessionExpiredException ex)
                 {
                     ShowErrorStatus($"Chưa chuyển sang {entry.Email}. {ex.Message}");
-                    if (MessageBox.Show(this, $"{ex.Message}\nĐã kiểm tra phiên lưu và bản dự phòng của {entry.Email}.\n\nMở đăng nhập lại cho tài khoản này?",
+                    if (MessageBox.Show(this, $"{ex.Message}\nĐã kiểm tra phiên lưu và bản dự phòng của {entry.Email}.\n\nMở đăng nhập trong môi trường riêng? Phiên riêng không cập nhật hồ sơ máy chính.",
                             "Khôi phục phiên", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No)
                         == MessageBoxResult.Yes)
                         await AddProfileAsync(signIn: true, reauthenticate: entry.Email);
@@ -1205,6 +1225,11 @@ namespace app
                     _snapshotCache.TryRemove(entry.Email, out _);
                     TxtStatus.Text = $"Đã xóa {entry.Email}";
                     TxtStatus.Foreground = Brushes.Salmon;
+                    if (_catalog.Get(entry.Target).Session is { ProxyAuthId: not null } session)
+                    {
+                        _network.Forget(session.Route);
+                        ProxyVault.Windows.Forget(session.ProxyAuthId);
+                    }
                     _catalog.Remove(entry.Target);
                     SaveCatalog();
                     await RefreshAllAsync(false);
@@ -1307,7 +1332,7 @@ namespace app
 
         private async Task TestProxyAsync(ProfileEntry entry)
         {
-            var proxy = _catalog.Get(entry.Target).Session?.Proxy;
+            var proxy = _catalog.Get(entry.Target).Session?.Route;
             if (_isActionBusy || string.IsNullOrWhiteSpace(proxy) || !_pendingProxyTests.Add((entry.Target, proxy))) return;
             try
             {
@@ -1316,6 +1341,7 @@ namespace app
                 if (_catalog.TryRecordProxyTest(entry.Target, proxy, result)) SaveCatalog();
             }
             catch (OperationCanceledException) when (_closing.IsCancellationRequested) { }
+            catch (ProxyFailure ex) { ShowErrorStatus(ex.Message); }
             catch (Exception)
             {
                 ShowErrorStatus("Không thể kiểm tra proxy. Hãy kiểm tra cấu hình trong Mở phiên.");
@@ -1344,7 +1370,7 @@ namespace app
                 // The separate browser, console and Windows user prompt must be reachable.
                 await FinishRefreshAsync();
                 Topmost = false;
-                var dialog = new SessionDialog(SessionLaunch.AccountKey(entry.Email),
+                using var dialog = new SessionDialog(SessionLaunch.AccountKey(entry.Email),
                     _catalog.Get(entry.Target).Session, entry.Email, options =>
                     {
                         if (!_profiles.Any(p => p.Target == entry.Target && p.Email == entry.Email))
@@ -1429,7 +1455,7 @@ namespace app
             LiveCredential live, string? expectedEmail, SessionPreferences? options, CancellationToken token)
         {
             var resolved = live.Blob == null ? "" : Routes().Resolve(live.Target, live.Blob, expectedEmail ?? KnownLiveEmail(live.Blob));
-            var proxy = options?.Proxy ?? resolved;
+            var proxy = options?.Route ?? resolved;
             if (resolved.Length > 0 && proxy.Length == 0)
                 throw new ProxyFailure("Phiên này đã có proxy. Đã dừng để tránh kết nối trực tiếp.");
             string? known = expectedEmail ?? (live.Blob == null ? null : KnownLiveEmail(live.Blob));
@@ -1484,36 +1510,13 @@ namespace app
                 if (signIn)
                 {
                     Topmost = false;
-                    var before = LiveCredential.Read();
-                    var dialog = new SessionDialog(_catalog, async (email, options, token) =>
-                    {
-                        savedEmail = (await SaveCurrentProfileAsync(LiveCredential.Read(), email, options, token)).Email;
-                    }, reauthenticate)
-                    {
-                        Owner = this,
-                        CurrentProxy = CurrentProxy,
-                        BeforeLogout = async (email, token) =>
-                        {
-                            var live = LiveCredential.Read();
-                            if (live.Blob == null || LiveProxy(live) != LiveProxy(before) || !before.SameSession(live))
-                                throw new InvalidOperationException("Phiên hiện tại đã thay đổi. Hãy đóng cửa sổ và thử lại.");
-                            await BackupBeforeLeavingAsync(live, email, token);
-                            if (!live.SameSession(LiveCredential.Read()))
-                                throw new InvalidOperationException("Phiên vừa thay đổi. Đã dừng trước khi đăng xuất.");
-                        }
-                    };
+                    // Authorization runs in a separate machine or user. Never read,
+                    // replace or import the parent's active login from this dialog.
+                    using var dialog = new SessionDialog(_catalog, reauthenticate) { Owner = this };
                     dialog.ShowDialog();
-                    Topmost = pinned;
-                    if (savedEmail != null) SaveDialogProxyCheck(GoogleAccountService.ProfileTargetFor(savedEmail), dialog);
-                    // Canceling after a confirmed logout may also change the live header.
-                    if (savedEmail == null && before.SameSession(LiveCredential.Read())) return;
-                    if (savedEmail == null && dialog.PendingLogin is { Options.Proxy.Length: > 0 } attempt &&
-                        LiveCredential.Read().Blob != null)
-                    {
-                        // OAuth may finish just before cancellation or the proxy may fail at verification.
-                        // Keep only the routing policy for the new live identity, never an unverified profile.
-                        SetNetworkPreferences(GoogleAccountService.ProfileTargetFor(attempt.Email), attempt.Options);
-                    }
+                    if (dialog.OpenedWindow)
+                        ShowOkStatus("Đã mở yêu cầu đăng nhập riêng. Phiên chính được giữ nguyên.");
+                    return;
                 }
                 else
                 {

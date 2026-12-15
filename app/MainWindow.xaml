@@ -54,6 +54,7 @@
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="*"/>
                 <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
             </Grid.RowDefinitions>
             <DockPanel x:Name="TitleBar" Background="Transparent" Margin="0,0,0,15"
                        MouseLeftButtonDown="TitleBar_MouseLeftButtonDown">
@@ -63,7 +64,7 @@
                     <Button x:Name="BtnAddCurrent" Content="Lưu hiện tại" Style="{StaticResource GlassButton}"
                             ToolTip="Lưu phiên đang dùng vào danh sách" Padding="12,7" Click="BtnAddCurrent_Click"/>
                     <Button x:Name="BtnAddGmail" Style="{StaticResource AccentButton}" Margin="8,0,0,0" Padding="12,7"
-                            AutomationProperties.Name="Thêm Gmail" ToolTip="Nhập Gmail, đăng nhập và tự động lưu" Click="BtnAddGmail_Click">
+                            AutomationProperties.Name="Thêm Gmail" ToolTip="Đăng nhập riêng bằng agy CLI hoặc Antigravity 2.0" Click="BtnAddGmail_Click">
                         <StackPanel Orientation="Horizontal">
                             <TextBlock Text="&#xE710;" FontFamily="Segoe MDL2 Assets" Margin="0,0,7,0" VerticalAlignment="Center"/>
                             <TextBlock Text="Thêm Gmail"/>
@@ -195,8 +196,34 @@
                 </ScrollViewer>
             </Grid>
 
-            <!-- 5. Footer / Status Message -->
-            <Border Grid.Row="3" BorderBrush="#2A3040" BorderThickness="0,1,0,0" Padding="2,10,0,0">
+            <Border x:Name="UpdatePanel" Grid.Row="3" Visibility="Collapsed" Style="{StaticResource UsagePanel}" Margin="0,0,0,10">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock x:Name="UpdateVersion" Foreground="#F0F2FF" FontWeight="SemiBold" FontSize="13"/>
+                            <TextBlock Text="  ·  GitHub Releases" Foreground="#B7AEFF" FontSize="12" VerticalAlignment="Center"
+                                       ToolTip="huvny-de/antigravity-switcher"/>
+                        </StackPanel>
+                        <TextBlock x:Name="UpdateStatus" Text="Kiểm tra bản ổn định mới nhất trên GitHub." Margin="0,4,0,0"
+                                   FontSize="12" Foreground="#BAC4D9" TextWrapping="Wrap"/>
+                        <ProgressBar x:Name="UpdateProgress" Height="4" Margin="0,8,0,0" Visibility="Collapsed" Maximum="100"
+                                     Foreground="#9486FF" Background="#30364A" BorderThickness="0"/>
+                    </StackPanel>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                        <CheckBox x:Name="AutoUpdate" Content="Tự cập nhật" Foreground="#D0D8EB" VerticalAlignment="Center"
+                                  Click="AutoUpdate_Click" Margin="0,0,16,0"
+                                  ToolTip="Kiểm tra khi mở app và mỗi 6 giờ. Tự tải và cài, dùng bản mới vào lần mở sau."/>
+                        <Button x:Name="UpdateAction" Content="Kiểm tra" Style="{StaticResource AccentButton}"
+                                MinWidth="104" Click="UpdateAction_Click"/>
+                    </StackPanel>
+                </Grid>
+            </Border>
+            <!-- Footer / Status Message -->
+            <Border Grid.Row="4" BorderBrush="#2A3040" BorderThickness="0,1,0,0" Padding="2,10,0,0">
                 <Grid>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*"/>
@@ -205,6 +232,13 @@
 
                     <TextBlock x:Name="TxtStatus" Text="Sẵn sàng" FontSize="12" Foreground="#ABB7D0" VerticalAlignment="Center" Margin="0,0,6,0" TextWrapping="Wrap" MaxHeight="68" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
                     <StackPanel Grid.Column="1" Orientation="Horizontal">
+                        <Button x:Name="BtnUpdates" Style="{StaticResource GlassButton}" Margin="0,0,8,0"
+                                Click="BtnUpdates_Click" ToolTip="Phiên bản và cập nhật từ GitHub" AutomationProperties.Name="Cập nhật">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="&#xE895;" FontFamily="Segoe MDL2 Assets" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="UpdateLabel" Text="Cập nhật"/>
+                            </StackPanel>
+                        </Button>
                         <Button x:Name="BtnRefresh" Style="{StaticResource GlassButton}" Margin="0,0,8,0" Content="Làm mới" Click="BtnRefresh_Click"/>
                         <Button x:Name="BtnExportSelected" Style="{StaticResource AccentButton}" MinWidth="132" IsEnabled="False"
                                 Content="Xuất JSON (0)" ToolTip="Chỉ xuất những tài khoản đã chọn" Click="BtnExportSelected_Click"/>

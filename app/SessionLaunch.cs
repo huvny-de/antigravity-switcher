@@ -13,6 +13,12 @@ internal enum SessionLogin { SignedOut, Matching, Different }
 internal static class SessionLaunch
 {
     public const string SecondaryFlag = "--session-window";
+    // crbug.com/541310282: either Autofill feature can trigger an OS password
+    // check during startup, before the first page is loaded on Windows.
+    internal const string BrowserAutofillSwitch =
+        "--disable-features=AutofillAiWalletPrivatePasses,AutofillAmbientAutofill";
+    // A non-empty, non-routable allowlist avoids the Windows intranet default.
+    internal const string BrowserAuthSwitch = "--auth-server-allowlist=switcher-no-sso.invalid";
     private static string Local => Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
     private static string Programs => Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
     private static string ProgramsX86 => Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
@@ -52,7 +58,7 @@ internal static class SessionLaunch
             !Uri.TryCreate(value, UriKind.Absolute, out var uri) ||
             uri.Port is < 1 or > 65535 || uri.HostNameType == UriHostNameType.Basic)
             throw new InvalidOperationException(
-                "Nhập máy chủ và cổng, ví dụ http://127.0.0.1:8080. Không nhập tên đăng nhập hoặc mật khẩu.");
+                "Địa chỉ proxy không hợp lệ. Kiểm tra giao thức, máy chủ và cổng.");
         return $"{uri.Scheme}://{uri.Host}:{uri.Port}";
     }
 
@@ -62,7 +68,7 @@ internal static class SessionLaunch
             "AGY_ADC_AUTH", GoogleAccountService.ClientIdVariable, GoogleAccountService.ClientSecretVariable })
             start.Environment.Remove(name);
 
-        string endpoint = AccountNetwork.Endpoint(proxy);
+        string endpoint = ProxyRelay.ExternalEndpoint(proxy);
         if (endpoint.Length == 0) return;
         // Replace inherited bypass rules, including differently cased environment keys.
         foreach (var name in start.Environment.Keys.Where(k => k.Equals("no_proxy", StringComparison.OrdinalIgnoreCase)
@@ -77,7 +83,7 @@ internal static class SessionLaunch
 
     public static async Task<int> ProbeProxyAsync(string proxy, CancellationToken token)
     {
-        string endpoint = NormalizeProxy(proxy);
+        string endpoint = AccountNetwork.Endpoint(proxy);
         if (endpoint.Length == 0) throw new InvalidOperationException("Nhập địa chỉ proxy cần kiểm tra.");
         using var http = AccountNetwork.CreateClient(endpoint);
         http.Timeout = TimeSpan.FromSeconds(10);
@@ -89,8 +95,11 @@ internal static class SessionLaunch
     private static string? ReadEmail(CliResponse status)
     {
         if (status.ExitCode == 1) return null;
-        var match = Regex.Match(status.Output.Trim(),
-            @"\ASigned in as ([^\s@()]+@[^\s@()]+) \(Google OAuth\)\.?\z");
+        // Some CLI builds write the status line to stderr. Never display raw output
+        // from a sign-in command, which can include an OAuth URL or a code.
+        var output = string.IsNullOrWhiteSpace(status.Output) ? status.Diagnostics : status.Output;
+        var text = Regex.Replace(output, @"\x1B\[[0-9;]*m", "").Trim();
+        var match = Regex.Match(text, @"\ASigned in as ([^\s@()]+@[^\s@()]+) \(Google OAuth\)\.?\z");
         if (status.ExitCode != 0 || !match.Success)
             throw new InvalidOperationException("Không xác nhận được email Google qua agy login --status.");
         return match.Groups[1].Value;
@@ -111,47 +120,46 @@ internal static class SessionLaunch
         return ReadLogin(await cli.RunAsync(["login", "--status"], timeout.Token), key);
     }
 
-    // Only the add-account dialog may offer to replace a different Windows sign-in.
-    public static async Task<bool> SignInAsync(string key,
-        Func<string[], CancellationToken, Task<CliResponse>> run, Func<CancellationToken, Task<int>> login,
-        Func<string, bool>? confirmLogout, CancellationToken cancellation,
-        Func<string, CancellationToken, Task>? beforeLogout = null, bool reauthenticate = false)
+    // This flow runs only in the isolated worker. An occupied account is never signed out.
+    internal static async Task<bool> StartAuthorizationAsync(LoginPortal portal, Func<Task<SessionLogin>> check,
+        Func<CancellationToken, Task<int>> runCli, Action startDesktop, CancellationToken cancellation,
+        Func<TimeSpan, CancellationToken, Task>? delay = null)
     {
-        async Task<CliResponse> CommandAsync(params string[] args)
-        {
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
-            timeout.CancelAfter(TimeSpan.FromSeconds(15));
-            var result = await run(args, timeout.Token);
-            timeout.Token.ThrowIfCancellationRequested();
-            return result;
-        }
-        async Task<string?> CurrentAsync() => ReadEmail(await CommandAsync("login", "--status"));
-
-        string? current = await CurrentAsync();
-        if (current != null)
-        {
-            if (AccountKey(current) == key && !reauthenticate) return true;
-            if (confirmLogout == null)
-                throw new InvalidOperationException("agy đang đăng nhập bằng email khác. Hãy dùng một người dùng Windows riêng.");
-            if (!confirmLogout(current)) return false;
-            if (beforeLogout != null) await beforeLogout(current, cancellation);
-            cancellation.ThrowIfCancellationRequested();
-            if (!string.Equals(current, await CurrentAsync(), StringComparison.OrdinalIgnoreCase))
-                throw new InvalidOperationException("Phiên agy đã thay đổi. Đã dừng trước khi đăng xuất.");
-            var logout = await CommandAsync("logout");
-            if (logout.ExitCode != 0 || await CurrentAsync() != null)
-                throw new InvalidOperationException("Chưa xác nhận được đăng xuất. Hãy kiểm tra lại agy.");
-        }
-
         cancellation.ThrowIfCancellationRequested();
-        int exitCode = await login(cancellation);
+        var state = await check();
         cancellation.ThrowIfCancellationRequested();
-        string? email = await CurrentAsync();
-        if (exitCode != 0 || email == null)
-            throw new InvalidOperationException("Đăng nhập chưa hoàn tất. Kiểm tra cửa sổ agy rồi thử lại.");
-        if (AccountKey(email) != key)
-            throw new InvalidOperationException("Đăng nhập nhầm email. Chưa lưu phiên. Hãy thử lại và chọn đúng tài khoản Google.");
+        if (state == SessionLogin.Matching) return true;
+        if (state == SessionLogin.Different)
+            throw new InvalidOperationException("Môi trường riêng đang đăng nhập email khác. Hãy dùng môi trường trống. Không đăng xuất tài khoản hiện có.");
+        if (portal == LoginPortal.Desktop)
+        {
+            startDesktop();
+            return false; // The desktop flow is completed interactively, including any QR challenge.
+        }
+        var exitCode = await runCli(cancellation);
+        await ConfirmCliAsync(exitCode, check, cancellation, delay);
         return true;
+    }
+
+    internal static async Task ConfirmCliAsync(int exitCode, Func<Task<SessionLogin>> current,
+        CancellationToken cancellation, Func<TimeSpan, CancellationToken, Task>? delay = null)
+    {
+        delay ??= Task.Delay;
+        // A delayed keyring write can make the first --status return signed out.
+        // Poll only status. Never reuse a code or repeat the interactive login.
+        foreach (var milliseconds in new[] { 0, 400, 900, 1800, 3000 })
+        {
+            cancellation.ThrowIfCancellationRequested();
+            if (milliseconds > 0) await delay(TimeSpan.FromMilliseconds(milliseconds), cancellation);
+            var state = await current();
+            cancellation.ThrowIfCancellationRequested();
+            if (state == SessionLogin.Different)
+                throw new InvalidOperationException("agy xác nhận email khác. Đã dừng và chưa lưu hồ sơ.");
+            if (exitCode != 0)
+                throw new InvalidOperationException($"agy login kết thúc với mã lỗi {exitCode}. Kiểm tra thông báo trong agy và proxy. Nếu thử lại, dùng liên kết và mã mới của cùng lần đăng nhập.");
+            if (state == SessionLogin.Matching) return;
+        }
+        throw new InvalidOperationException("agy login đã đóng nhưng agy login --status vẫn báo chưa đăng nhập sau 5 lần kiểm tra. Kiểm tra phiên Windows rồi thử lại.");
     }
 
     private static ProcessStartInfo Command(string exe, string folder, string proxy)
@@ -190,10 +198,10 @@ internal static class SessionLaunch
     // A running browser reuses its original proxy. Give each account/endpoint its own directory.
     public static ProcessStartInfo Window(string exe, string key, SessionPreferences options, bool desktop)
     {
-        string proxy = AccountNetwork.Endpoint(options.Proxy);
+        string proxy = ProxyRelay.ExternalEndpoint(options.Route);
         var start = Command(exe, Home, proxy);
         string product = desktop ? "Desktop" : options.UseEdge ? "Edge" : "Chrome";
-        string folder = Path.Combine(Local, "AntigravitySwitcher", "Sessions", product, Hash(key + "|" + proxy));
+        string folder = Path.Combine(Local, "AntigravitySwitcher", "Sessions", product, Hash(key + "|" + options.Route));
         start.ArgumentList.Add("--user-data-dir=" + folder);
         if (proxy.Length > 0)
         {
@@ -203,6 +211,8 @@ internal static class SessionLaunch
         }
         if (!desktop)
         {
+            start.ArgumentList.Add(BrowserAutofillSwitch);
+            start.ArgumentList.Add(BrowserAuthSwitch);
             start.ArgumentList.Add("--no-first-run");
             start.ArgumentList.Add("--no-default-browser-check");
             start.ArgumentList.Add("--new-window");
@@ -219,6 +229,8 @@ internal static class SessionLaunch
             UseShellExecute = true, Verb = "runasuser", WorkingDirectory = Path.GetDirectoryName(exe)!
         };
         string proxy = AccountNetwork.Endpoint(options.Proxy);
+        // A different Windows account must supply its own proxy login.
+        if (options.ProxyAuthId != null) proxy = "auth+" + proxy;
         foreach (string arg in new[] { SecondaryFlag, WindowsSid(), key, options.UseEdge ? "edge" : "chrome",
                      proxy.Length == 0 ? "-" : proxy })
             start.ArgumentList.Add(arg);
@@ -232,6 +244,9 @@ internal static class SessionLaunch
             throw new InvalidOperationException("Thông tin mở phiên không hợp lệ.");
         if (sourceSid == currentSid)
             throw new InvalidOperationException("Hãy chọn một người dùng Windows khác để tách phiên đăng nhập.");
-        return (key, new SessionPreferences(proxy == "-" ? "" : NormalizeProxy(proxy), args[3] == "edge"));
+        bool requiresLogin = proxy.StartsWith("auth+", StringComparison.Ordinal);
+        string endpoint = requiresLogin ? NormalizeProxy(proxy[5..]) : proxy == "-" ? "" : NormalizeProxy(proxy);
+        if (requiresLogin && endpoint.Length == 0) throw new ProxyFailure();
+        return (key, new SessionPreferences(endpoint, args[3] == "edge", requiresLogin ? Guid.Empty.ToString("N") : null));
     }
 }

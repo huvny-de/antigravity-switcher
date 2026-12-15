@@ -20,6 +20,12 @@ public class ProfileSelectionTests
                 var application = new App();
                 application.InitializeComponent();
                 var window = new MainWindow();
+                Assert.Contains(GitHubUpdater.Current.ToString(), window.UpdateVersion.Text);
+                Assert.Equal(Visibility.Collapsed, window.UpdatePanel.Visibility);
+                window.BtnUpdates.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Assert.Equal(Visibility.Visible, window.UpdatePanel.Visibility);
+                window.BtnUpdates.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Assert.Equal(Visibility.Collapsed, window.UpdatePanel.Visibility);
                 var first = new MainWindow.ProfileEntry("a", "{}", "a@example.test", true, null);
                 var second = first with { Target = "b", Email = "b@example.test" };
                 var third = first with { Target = "c", Email = "c@example.test" };
@@ -29,6 +35,7 @@ public class ProfileSelectionTests
                 CheckFilteredSelection(window, first, second, third);
                 CheckHiddenFailures(window, first, second, third);
                 CheckAddDialog();
+                CheckProxyLogin();
                 CheckProxyDisplay();
                 CheckModelPicker();
 
@@ -150,6 +157,28 @@ public class ProfileSelectionTests
         Assert.Equal(Visibility.Collapsed, card.ProxyStrip.Visibility);
     }
 
+    private static void CheckProxyLogin()
+    {
+        using var dialog = new SessionDialog(new ProfileCatalog());
+        dialog.Proxy.Text = "socks5://mock-user:mock-password@127.0.0.1:9000";
+        var options = dialog.ReadOptions();
+        Assert.Equal("socks5://127.0.0.1:9000", dialog.Proxy.Text);
+        Assert.Equal("mock-user", dialog.ProxyUser.Text);
+        Assert.Equal("mock-password", dialog.ProxyPassword.Password);
+        Assert.NotNull(options.ProxyAuthId);
+        Assert.Equal(options, dialog.ReadOptions());
+        var row = new ProfileCard();
+        row.SetDetails(new ProfileDetails(null, false, Session: options));
+        Assert.DoesNotContain("mock", row.ProxyAddress.Text);
+        Assert.Contains("Có xác thực", row.ProxyAddress.Text);
+        dialog.Proxy.Text = "http://localhost:9001";
+        Assert.Empty(dialog.ProxyPassword.Password);
+        Assert.Empty(dialog.ProxyUser.Text);
+        dialog.ProxyUser.Text = "incomplete";
+        Assert.Throws<ProxyFailure>(() => dialog.ReadOptions());
+        dialog.Close();
+    }
+
     private static void CheckAddDialog()
     {
         var catalog = new ProfileCatalog();
@@ -157,8 +186,10 @@ public class ProfileSelectionTests
         var options = new SessionPreferences("http://example.test:8181", true);
         catalog.Remember(target, new DateOnly(2025, 12, 5));
         catalog.SetSessionPreferences(target, options);
-        bool saved = false;
-        var dialog = new SessionDialog(catalog, (_, _, _) => { saved = true; return Task.CompletedTask; });
+        using var dialog = new SessionDialog(catalog);
+        Assert.True(dialog.Sandbox.IsChecked);
+        Assert.True(dialog.CliPortal.IsChecked);
+        Assert.Equal(Visibility.Collapsed, dialog.RecheckLogin.Visibility);
         Assert.Equal(Visibility.Visible, dialog.SignInAndSave.Visibility);
         Assert.Equal(Visibility.Collapsed, dialog.SessionActions.Visibility);
         dialog.Gmail.Text = "demo";
@@ -169,7 +200,7 @@ public class ProfileSelectionTests
         dialog.Gmail.Text = "invalid@";
         dialog.SignInAndSave.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Assert.Contains("hợp lệ", dialog.Status.Text);
-        Assert.False(saved);
+        Assert.False(dialog.OpenedWindow);
         Assert.Equal(options, catalog.Get(target).Session);
         dialog.Close();
     }

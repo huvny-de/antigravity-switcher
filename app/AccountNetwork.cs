@@ -30,7 +30,7 @@ internal sealed class AccountRoutes(ProfileCatalog catalog, IEnumerable<(string 
         string proxy = "";
         foreach (var candidate in candidates)
         {
-            var value = catalog.Get(candidate).Session?.Proxy;
+            var value = catalog.Get(candidate).Session?.Route;
             if (string.IsNullOrEmpty(value)) continue;
             var endpoint = AccountNetwork.Endpoint(value);
             if (proxy.Length != 0 && proxy != endpoint)
@@ -51,20 +51,16 @@ internal sealed class AccountNetwork : IDisposable
 
     public static string Endpoint(string proxy)
     {
-        if (proxy.Length == 0) return "";
-        try
-        {
-            var normalized = SessionLaunch.NormalizeProxy(proxy);
-            if (normalized.Length > 0) return normalized;
-        }
-        catch (InvalidOperationException) { }
-        throw new ProxyFailure("Proxy không hợp lệ. Đã dừng kết nối. Hãy kiểm tra cấu hình trong Mở phiên.");
+        var (endpoint, id) = ProxyVault.Split(proxy);
+        return id == null ? endpoint : endpoint + "#" + id;
     }
 
     public GoogleAccountService For(string proxy)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         var endpoint = Endpoint(proxy);
+        var (address, id) = ProxyVault.Split(endpoint);
+        if (id != null) _ = ProxyVault.Windows.Load(id, address);
         if (_clients.TryGetValue(endpoint, out var client)) return client.Google;
         var http = CreateClient(endpoint);
         var google = new GoogleAccountService(http, Environment.GetEnvironmentVariable(GoogleAccountService.ClientIdVariable),
@@ -73,10 +69,20 @@ internal sealed class AccountNetwork : IDisposable
         return google;
     }
 
-    public static HttpClient CreateClient(string proxy)
+    public static HttpClient CreateClient(string proxy, ProxyVault? vault = null)
     {
         var handler = new SocketsHttpHandler { UseCookies = false, AllowAutoRedirect = false };
-        if (proxy.Length > 0)
+        var (address, id) = ProxyVault.Split(proxy);
+        if (id != null)
+        {
+            vault ??= ProxyVault.Windows;
+            _ = vault.Load(id, address);
+            // The callback opens only an authenticated tunnel, including for loopback destinations.
+            handler.UseProxy = false;
+            handler.ConnectCallback = (context, token) =>
+                ProxyTunnel.ConnectAsync(vault.Load(id, address), context.DnsEndPoint.Host, context.DnsEndPoint.Port, token);
+        }
+        else if (proxy.Length > 0)
         {
             var endpoint = new Uri(Endpoint(proxy));
             handler.UseProxy = true;
@@ -110,7 +116,13 @@ internal sealed class AccountNetwork : IDisposable
         token.ThrowIfCancellationRequested();
         if (proxy.Length == 0) return;
         var check = await ProxyTestService.Default.TestAsync(Endpoint(proxy), token);
+        if (check.StatusCode == 407) throw new ProxyFailure(check.Description());
         if (!check.Success) throw new ProxyFailure();
+    }
+
+    internal void Forget(string route)
+    {
+        if (_clients.Remove(route, out var client)) client.Http.Dispose();
     }
 
     public void Dispose()

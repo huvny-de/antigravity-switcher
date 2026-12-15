@@ -27,126 +27,99 @@ public class AccountSignInTests
     public void RejectsInvalidAddressBeforeOpeningLogin(string input) =>
         Assert.Throws<InvalidOperationException>(() => SessionLaunch.NormalizeEmail(input));
 
-    private sealed class FakeCli(string? current)
+    private static Task NoWait(TimeSpan _, CancellationToken token)
     {
-        public string? Current = current;
-        public List<string> Calls { get; } = [];
-        public bool LogoutFails { get; init; }
-
-        public Task<CliResponse> RunAsync(string[] args, CancellationToken token)
-        {
-            token.ThrowIfCancellationRequested();
-            Calls.Add(string.Join(' ', args));
-            if (args is ["login", "--status"])
-                return Task.FromResult(Current == null ? new CliResponse(1, "") :
-                    new CliResponse(0, $"Signed in as {Current} (Google OAuth)."));
-            Assert.Equal(["logout"], args);
-            if (!LogoutFails) Current = null;
-            return Task.FromResult(new CliResponse(0, ""));
-        }
-
-        public Task<int> LoginAsync(CancellationToken token)
-        {
-            token.ThrowIfCancellationRequested();
-            Assert.Null(Current);
-            Calls.Add("interactive");
-            Current = Email;
-            return Task.FromResult(0);
-        }
+        token.ThrowIfCancellationRequested();
+        return Task.CompletedTask;
     }
 
     [Fact]
-    public async Task NewAddressOpensOneLoginThenVerifiesAndReusesItWhenAlreadySignedIn()
+    public async Task LateCliStatusIsRetriedWithoutOpeningAnotherLogin()
     {
-        var cli = new FakeCli(null);
-        Assert.True(await SessionLaunch.SignInAsync(Key, cli.RunAsync, cli.LoginAsync, null, TestContext.Current.CancellationToken));
-        Assert.Equal(["login --status", "interactive", "login --status"], cli.Calls);
-        cli.Calls.Clear();
-        cli.Current = Email.ToUpperInvariant();
-        Assert.True(await SessionLaunch.SignInAsync(Key, cli.RunAsync, cli.LoginAsync, null, TestContext.Current.CancellationToken));
-        Assert.Equal(["login --status"], cli.Calls);
+        int checks = 0, launches = 0;
+        bool result = await SessionLaunch.StartAuthorizationAsync(LoginPortal.Cli,
+            () => Task.FromResult(++checks < 4 ? SessionLogin.SignedOut : SessionLogin.Matching),
+            _ => { launches++; return Task.FromResult(0); }, () => throw new Exception("Unexpected desktop"),
+            TestContext.Current.CancellationToken, NoWait);
+        Assert.True(result);
+        Assert.Equal(4, checks);
+        Assert.Equal(1, launches);
     }
 
     [Fact]
-    public async Task NormalLauncherAndDeclinedReplacementKeepTheOtherSession()
+    public async Task DesktopOpensWithoutCliAndWaitsForInteractiveVerification()
     {
-        var cli = new FakeCli(Other);
-        await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            SessionLaunch.SignInAsync(Key, cli.RunAsync, cli.LoginAsync, null, TestContext.Current.CancellationToken));
-        Assert.False(await SessionLaunch.SignInAsync(Key, cli.RunAsync, cli.LoginAsync, _ => false, TestContext.Current.CancellationToken));
-        Assert.Equal(["login --status", "login --status"], cli.Calls);
-        Assert.Equal(Other, cli.Current);
-    }
-
-    [Fact]
-    public async Task ExplicitConfirmationChecksOldEmailAndSignOutBeforeOpeningLogin()
-    {
-        var cli = new FakeCli(Other);
-        Assert.True(await SessionLaunch.SignInAsync(Key, cli.RunAsync, cli.LoginAsync,
-            current => current == Other, TestContext.Current.CancellationToken));
-        Assert.Equal(["login --status", "login --status", "logout", "login --status", "interactive", "login --status"], cli.Calls);
-    }
-
-    [Fact]
-    public async Task FailedOrDeclinedBackupNeverLogsOutThePreviousAccount()
-    {
-        var cli = new FakeCli(Other);
-        var token = TestContext.Current.CancellationToken;
-        Assert.False(await SessionLaunch.SignInAsync(Key, cli.RunAsync, cli.LoginAsync, _ => false, token,
-            (_, _) => throw new Exception("No backup expected")));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => SessionLaunch.SignInAsync(Key,
-            cli.RunAsync, cli.LoginAsync, _ => true, token, (current, _) =>
-            {
-                Assert.Equal(Other, current);
-                throw new InvalidOperationException("backup failed");
-            }));
-        Assert.Equal(Other, cli.Current);
-        Assert.DoesNotContain("logout", cli.Calls);
-    }
-
-    [Fact]
-    public async Task ExplicitReauthenticationChecksTheSameEmailAgainAfterBackup()
-    {
-        var cli = new FakeCli(Email);
-        Assert.True(await SessionLaunch.SignInAsync(Key, cli.RunAsync, cli.LoginAsync, email => email == Email,
-            TestContext.Current.CancellationToken, (email, _) =>
-            {
-                Assert.Equal(Email, email);
-                cli.Calls.Add("backup");
-                return Task.CompletedTask;
-            }, reauthenticate: true));
-        Assert.Equal(["login --status", "backup", "login --status", "logout", "login --status", "interactive", "login --status"], cli.Calls);
-    }
-
-    [Fact]
-    public async Task ConcurrentChangeOrFailedLogoutStopsLogin()
-    {
-        var cli = new FakeCli(Other) { LogoutFails = true };
-        await Assert.ThrowsAsync<InvalidOperationException>(() => SessionLaunch.SignInAsync(Key,
-            cli.RunAsync, cli.LoginAsync, _ => { cli.Current = "changed@example.test"; return true; }, TestContext.Current.CancellationToken));
-        Assert.DoesNotContain("logout", cli.Calls);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => SessionLaunch.SignInAsync(Key,
-            cli.RunAsync, cli.LoginAsync, _ => true, TestContext.Current.CancellationToken));
-        Assert.DoesNotContain("interactive", cli.Calls);
+        int opened = 0;
+        Assert.False(await SessionLaunch.StartAuthorizationAsync(LoginPortal.Desktop,
+            () => Task.FromResult(SessionLogin.SignedOut), _ => throw new Exception("Unexpected CLI"), () => opened++,
+            TestContext.Current.CancellationToken, NoWait));
+        Assert.Equal(1, opened);
     }
 
     [Theory]
-    [InlineData(0, Other)]
-    [InlineData(0, null)]
-    [InlineData(1, Email)]
-    public async Task UnsuccessfulOrWrongSignInCannotProceedToSave(int exitCode, string? current)
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task NeitherPortalLogsOutAnotherSession(bool desktop)
     {
-        var cli = new FakeCli(null);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => SessionLaunch.SignInAsync(Key, cli.RunAsync,
-            _ => { cli.Current = current; return Task.FromResult(exitCode); }, null, TestContext.Current.CancellationToken));
+        var portal = desktop ? LoginPortal.Desktop : LoginPortal.Cli;
+        Task<bool> Open(SessionLogin state) => SessionLaunch.StartAuthorizationAsync(portal,
+            () => Task.FromResult(state), _ => throw new Exception("No CLI expected"), () => throw new Exception("No desktop expected"),
+            TestContext.Current.CancellationToken, NoWait);
+        Assert.True(await Open(SessionLogin.Matching));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Open(SessionLogin.Different));
+    }
+
+    [Theory]
+    [InlineData(0, 1, "email khác")]
+    [InlineData(0, 2, "5 lần")]
+    [InlineData(7, 0, "mã lỗi 7")]
+    public async Task FailureMessagesSeparateWrongAccountPendingStatusAndLoginError(int exit, int kind, string expected)
+    {
+        int checks = 0;
+        var state = kind == 1 ? SessionLogin.Different : kind == 2 ? SessionLogin.SignedOut : SessionLogin.Matching;
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => SessionLaunch.ConfirmCliAsync(exit,
+            () => { checks++; return Task.FromResult(state); }, TestContext.Current.CancellationToken, NoWait));
+        Assert.Contains(expected, error.Message);
+        Assert.Equal(kind == 2 ? 5 : 1, checks);
     }
 
     [Fact]
-    public async Task CancelEvenAsLoginCompletesDoesNotReachSave()
+    public async Task CancelEvenAsLoginCompletesDoesNotReachVerification()
     {
-        var cli = new FakeCli(null);
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => SessionLaunch.SignInAsync(Key, cli.RunAsync,
-            _ => { cli.Current = Email; stop.Cancel(); return Task.FromResult(0); }, null, stop.Token));
+        int checks = 0;
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            SessionLaunch.StartAuthorizationAsync(LoginPortal.Cli, () => { checks++; return Task.FromResult(SessionLogin.SignedOut); },
+                _ => { stop.Cancel(); return Task.FromResult(0); }, () => throw new Exception("Unexpected desktop"), stop.Token, NoWait));
+        Assert.Equal(1, checks);
+    }
+
+    [Fact]
+    public void CliStatusCanUseStderrButNeverAcceptsAnUnrelatedEmail()
+    {
+        Assert.Equal(SessionLogin.Matching, SessionLaunch.ReadLogin(new(0, "", $"Signed in as {Email} (Google OAuth)."), Key));
+        Assert.Equal(SessionLogin.Different, SessionLaunch.ReadLogin(new(0, "", $"Signed in as {Other} (Google OAuth)."), Key));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void SandboxOnlyMapsReadOnlyApplicationFilesAndDoesNotPassSecrets(bool desktop)
+    {
+        var portal = desktop ? LoginPortal.Desktop : LoginPortal.Cli;
+        var prefs = new SessionPreferences("socks5://proxy.example.test:1080", true, Guid.NewGuid().ToString("N"));
+        var args = AuthorizationHost.Arguments(Key, prefs, portal, LoginHost.Sandbox);
+        var doc = AuthorizationHost.BuildSandbox(@"C:\runtime", desktop ? @"C:\desktop" : null, args);
+        Assert.Equal("Disable", doc.Root!.Element("ClipboardRedirection")!.Value);
+        Assert.Equal(desktop ? 2 : 1, doc.Descendants("MappedFolder").Count());
+        Assert.All(doc.Descendants("ReadOnly"), item => Assert.Equal("true", item.Value));
+        Assert.DoesNotContain(Email, doc.ToString());
+        Assert.DoesNotContain(prefs.ProxyAuthId!, doc.ToString());
+        Assert.Throws<InvalidOperationException>(() => AuthorizationHost.Parse(args, SessionLaunch.WindowsSid(), true));
+        Assert.Throws<InvalidOperationException>(() => AuthorizationHost.Parse(args, "S-1-5-21-123", false));
+        var guest = AuthorizationHost.Parse(args, "S-1-5-21-123", true);
+        Assert.Equal(portal, guest.Portal);
+        Assert.Equal(Key, guest.Key);
+        Assert.NotNull(guest.Options.ProxyAuthId);
     }
 }

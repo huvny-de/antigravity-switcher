@@ -25,14 +25,18 @@
                 </StackPanel>
                 <Border Background="#1A293E" CornerRadius="8" Margin="0,14,0,16" Padding="12,10">
                     <DockPanel>
-                        <Button x:Name="OtherUser" DockPanel.Dock="Right" Content="Windows khác…"
-                                ToolTip="Mở Switcher bằng một người dùng Windows khác để tách đăng nhập"
-                                Style="{StaticResource GlassButton}" Margin="12,0,0,0" VerticalAlignment="Center"
-                                Click="OtherUser_Click"/>
                         <StackPanel>
                             <TextBlock x:Name="WindowsUser" FontWeight="SemiBold" Foreground="#93C5FD" TextTrimming="CharacterEllipsis"/>
-                            <TextBlock x:Name="Scope" Foreground="#C2CFE2" FontSize="11.5" TextWrapping="Wrap" Margin="0,3,0,0"
-                                       Text="Desktop và agy dùng chung đăng nhập trong tài khoản Windows này. Chọn Windows khác để chạy song song."/>
+                            <WrapPanel x:Name="IsolationChoices" Margin="0,7,0,3">
+                                <RadioButton x:Name="Sandbox" GroupName="Isolation" Content="Windows Sandbox" IsChecked="True"
+                                             VerticalContentAlignment="Center" Foreground="#E2E8F0" Margin="0,0,18,0"/>
+                                <RadioButton x:Name="OtherWindowsUser" GroupName="Isolation" Content="Windows khác · cùng máy"
+                                             VerticalContentAlignment="Center" Foreground="#E2E8F0"/>
+                            </WrapPanel>
+                            <TextBlock x:Name="Scope" Foreground="#C2CFE2" FontSize="11.5" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                            <Button x:Name="WindowsFeatures" Content="Mở Windows Features" Visibility="Collapsed"
+                                    Style="{StaticResource GlassButton}" Padding="8,4" FontSize="11" HorizontalAlignment="Left"
+                                    Margin="0,6,0,0" Click="WindowsFeatures_Click" ToolTip="Mở cài đặt để bật Windows Sandbox thủ công"/>
                         </StackPanel>
                     </DockPanel>
                 </Border>
@@ -40,13 +44,39 @@
                 <DockPanel>
                     <Button Content="Kiểm tra proxy" DockPanel.Dock="Right" Margin="8,0,0,0"
                             Style="{StaticResource GlassButton}" Click="CheckProxy_Click"
-                            ToolTip="Thử kết nối HTTPS tới accounts.google.com qua proxy, không gửi thông tin đăng nhập"/>
+                            ToolTip="Thử qua proxy tới accounts.google.com. Chỉ xác thực với máy chủ proxy."/>
                     <TextBox x:Name="Proxy" FontSize="13" Background="#0D1421" BorderBrush="#3B4866" Foreground="White"
-                             Padding="7,6" CaretBrush="White" MaxLength="320" AutomationProperties.Name="Địa chỉ proxy"
-                             SpellCheck.IsEnabled="False"/>
+                             Padding="7,6" CaretBrush="White" MaxLength="4096" AutomationProperties.Name="Địa chỉ proxy"
+                             SpellCheck.IsEnabled="False" IsUndoEnabled="False" AllowDrop="False"/>
                 </DockPanel>
-                <TextBlock FontSize="11.5" Foreground="#A5B5CB" Margin="0,6,0,0" TextWrapping="Wrap"
-                           Text="Ví dụ http://127.0.0.1:8080 hoặc socks5://127.0.0.1:1080. Khi đã đặt proxy, Switcher sẽ dừng nếu kết nối lỗi. Không nhập mật khẩu."/>
+                <TextBlock FontSize="11.5" Foreground="#A5B5CB" Margin="0,5,0,9" TextWrapping="Wrap"
+                           Text="Dán socks5://user:pass@host:port, http://user:pass@host:port hoặc host:port:user:pass (HTTP)."/>
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition/>
+                        <ColumnDefinition/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Margin="0,0,5,0">
+                        <TextBlock Text="User proxy" Foreground="#CAD6EE" Margin="0,0,0,4"/>
+                        <TextBox x:Name="ProxyUser" Background="#0D1421" Foreground="White" BorderBrush="#3B4866"
+                                 CaretBrush="White" Padding="7,6" IsUndoEnabled="False" SpellCheck.IsEnabled="False"
+                                 AutomationProperties.Name="Tên đăng nhập proxy"/>
+                    </StackPanel>
+                    <StackPanel Grid.Column="1" Margin="5,0,0,0">
+                        <TextBlock Text="Mật khẩu proxy" Foreground="#CAD6EE" Margin="0,0,0,4"/>
+                        <Grid>
+                            <PasswordBox x:Name="ProxyPassword" Background="#0D1421" Foreground="White" BorderBrush="#3B4866"
+                                         Padding="7,6" CaretBrush="White" AutomationProperties.Name="Mật khẩu proxy"/>
+                            <TextBlock x:Name="SavedPassword" Text="Đã lưu" Margin="9,0" Foreground="#7DD3B0"
+                                       VerticalAlignment="Center" Visibility="Collapsed" IsHitTestVisible="False"/>
+                        </Grid>
+                    </StackPanel>
+                    <Button Grid.Column="2" x:Name="ClearAuth" Content="Gỡ xác thực" Style="{StaticResource GlassButton}"
+                            Click="ClearAuth_Click" Margin="8,0,0,0" VerticalAlignment="Bottom" Height="31"/>
+                </Grid>
+                <TextBlock x:Name="ProxyHint" Foreground="#98ABC8" FontSize="11.5" TextWrapping="Wrap" Margin="0,5,0,0"
+                           Text="Bỏ trống hai ô nếu proxy không cần xác thực. Kết nối sẽ dừng khi proxy lỗi."/>
                 <StackPanel Orientation="Horizontal" Margin="0,15,0,0">
                     <TextBlock Text="Trình duyệt OAuth" FontWeight="SemiBold" Foreground="#E2E8F0" VerticalAlignment="Center"/>
                     <RadioButton x:Name="Chrome" Foreground="#DBEAFE" GroupName="Browser" Content="Chrome"
@@ -54,11 +84,18 @@
                     <RadioButton x:Name="Edge" Foreground="#DBEAFE" GroupName="Browser" Content="Edge"
                                  VerticalContentAlignment="Center" Cursor="Hand"/>
                 </StackPanel>
+                <StackPanel Orientation="Horizontal" Margin="0,14,0,0">
+                    <TextBlock Text="Đăng nhập bằng" FontWeight="SemiBold" Foreground="#E2E8F0" VerticalAlignment="Center"/>
+                    <RadioButton x:Name="CliPortal" GroupName="Portal" IsChecked="True" Content="agy CLI"
+                                 VerticalContentAlignment="Center" Margin="24,0,16,0" Foreground="#DBEAFE"/>
+                    <RadioButton x:Name="DesktopPortal" GroupName="Portal" Content="Antigravity 2.0"
+                                 VerticalContentAlignment="Center" Foreground="#DBEAFE"/>
+                </StackPanel>
                 <UniformGrid x:Name="SessionActions" Rows="1" Margin="0,16,0,0">
                     <Button Content="Trình duyệt" Click="Browser_Click" Style="{StaticResource GlassButton}" Margin="0,0,5,0"
                             ToolTip="Mở cửa sổ riêng theo tài khoản và proxy"/>
-                    <Button Content="OAuth" Click="OAuth_Click" Style="{StaticResource AccentButton}" Margin="3,0,4,0"
-                            ToolTip="Mở agy login --no-browser và trình duyệt riêng"/>
+                    <Button x:Name="Authorize" Content="OAuth riêng" Click="OAuth_Click" Style="{StaticResource AccentButton}" Margin="3,0,4,0"
+                            ToolTip="Mở đăng nhập đã chọn trong môi trường riêng"/>
                     <Button Content="Mở CLI…" Click="Cli_Click" Style="{StaticResource GlassButton}" Margin="4,0,3,0"
                             ToolTip="Chọn thư mục để chạy agy"/>
                     <Button Content="Antigravity" Click="Desktop_Click" Style="{StaticResource GlassButton}" Margin="5,0,0,0"/>
@@ -70,8 +107,12 @@
             </Border>
             <DockPanel LastChildFill="False" Margin="0,15,0,0">
                 <Button x:Name="Save" Content="Lưu cấu hình" Style="{StaticResource AccentButton}" Click="Save_Click"/>
-                <Button x:Name="SignInAndSave" Content="Đăng nhập và lưu" Visibility="Collapsed"
+                <Button x:Name="SignInAndSave" Content="Mở đăng nhập riêng" Visibility="Collapsed"
                         Style="{StaticResource AccentButton}" Click="OAuth_Click"/>
+                <Button x:Name="RecheckLogin" Content="Kiểm tra sau khi quét QR" Visibility="Collapsed"
+                        Style="{StaticResource GlassButton}" Margin="6,0,0,0" Click="Recheck_Click"/>
+                <Button x:Name="GuestCliButton" Content="Mở agy" Visibility="Collapsed" Margin="6,0,0,0"
+                        Style="{StaticResource GlassButton}" Click="GuestCli_Click"/>
                 <Button x:Name="Done" Content="Đóng" DockPanel.Dock="Right" Style="{StaticResource GlassButton}"
                         MinWidth="82" IsCancel="True" Click="Close_Click"/>
             </DockPanel>

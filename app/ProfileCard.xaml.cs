@@ -86,6 +86,7 @@ internal partial class ProfileCard : UserControl
         {
             // A manually edited catalog may contain a URL with credentials. Never display it.
             ProxyAddress.Text = SessionLaunch.NormalizeProxy(details.Session?.Proxy);
+            if (details.Session?.ProxyAuthId != null) ProxyAddress.Text += "  ·  Có xác thực";
             ProxyAddress.ToolTip = ProxyAddress.Text;
         }
         catch (InvalidOperationException)

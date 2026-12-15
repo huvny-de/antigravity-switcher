@@ -107,6 +107,39 @@ public class SessionLaunchTests
     }
 
     [Fact]
+    public void ChromeAndEdgeAvoidWindowsPasswordChecksWithAndWithoutAProxy()
+    {
+        foreach (bool edge in new[] { false, true })
+        foreach (string proxy in new[] { "", Proxy, "socks5://127.0.0.1:1080" })
+        {
+            var browser = SessionLaunch.Window(edge ? "msedge.exe" : "chrome.exe", Key, new(proxy, edge), false);
+            var args = browser.ArgumentList;
+            Assert.Equal("--disable-features=AutofillAiWalletPrivatePasses,AutofillAmbientAutofill",
+                Assert.Single(args, arg => arg.StartsWith("--disable-features=")));
+            Assert.Contains("--auth-server-allowlist=switcher-no-sso.invalid", args);
+            Assert.True(UserProcesses.HasBrowserProtection(string.Join(' ', args)));
+            Assert.False(browser.UseShellExecute);
+            Assert.True(string.IsNullOrEmpty(browser.UserName));
+            Assert.Null(browser.Password);
+            Assert.DoesNotContain("--no-sandbox", args);
+        }
+        Assert.DoesNotContain(SessionLaunch.BrowserAutofillSwitch,
+            SessionLaunch.Window("desktop", Key, new(Proxy, false), true).ArgumentList);
+        Assert.DoesNotContain(SessionLaunch.BrowserAutofillSwitch,
+            SessionLaunch.Terminal("agy", ".", Proxy, oauth: true).ArgumentList);
+    }
+
+    [Fact]
+    public void BrowserReuseRejectsOlderOrPartialStartupSettings()
+    {
+        const string previous = @"""C:\Program Files\Chrome\chrome.exe"" --user-data-dir=folder --new-window about:blank";
+        Assert.False(UserProcesses.HasBrowserProtection(previous));
+        Assert.False(UserProcesses.HasBrowserProtection($"{previous} {SessionLaunch.BrowserAutofillSwitch}"));
+        Assert.False(UserProcesses.HasBrowserProtection($"{previous} --disable-features=AutofillAiWalletPrivatePasses {SessionLaunch.BrowserAuthSwitch}"));
+        Assert.True(UserProcesses.HasBrowserProtection($"{previous} {SessionLaunch.BrowserAutofillSwitch} {SessionLaunch.BrowserAuthSwitch}"));
+    }
+
+    [Fact]
     public void OAuthAndInteractiveTerminalHaveMatchingProxyAndNoRedirects()
     {
         var login = SessionLaunch.Terminal("agy", "home", Proxy, oauth: true);

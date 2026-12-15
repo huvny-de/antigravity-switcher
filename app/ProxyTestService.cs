@@ -21,6 +21,11 @@ internal sealed class ProxyTestService(Func<string, CancellationToken, Task<int>
         {
             timedOut = true;
         }
+        catch (HttpRequestException ex) when (ex.GetBaseException() is ProxyAuthenticationFailed ||
+            ex.StatusCode == System.Net.HttpStatusCode.ProxyAuthenticationRequired)
+        {
+            status = 407;
+        }
         catch (HttpRequestException)
         {
             // Store no exception text or headers from the proxy.

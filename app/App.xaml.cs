@@ -1,6 +1,7 @@
 ﻿using System.Configuration;
 using System.Data;
 using System.Windows;
+using System.IO;
 
 namespace app;
 
@@ -9,6 +10,12 @@ namespace app;
 /// </summary>
 public partial class App : Application
 {
+    protected override void OnExit(ExitEventArgs e)
+    {
+        ProxyRelay.StopAll();
+        base.OnExit(e);
+    }
+
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
@@ -21,11 +28,14 @@ public partial class App : Application
         // Under another Windows identity open only the launcher, never the profile/credential reader.
         try
         {
-            var (key, preferences) = SessionLaunch.ParseSecondary(e.Args, SessionLaunch.WindowsSid());
-            MainWindow = new SessionDialog(key, preferences)
-            {
-                ShowInTaskbar = true, WindowStartupLocation = WindowStartupLocation.CenterScreen
-            };
+            bool inSandbox = string.Equals(Environment.UserName, "WDAGUtilityAccount", StringComparison.OrdinalIgnoreCase)
+                && string.Equals(Path.GetDirectoryName(Environment.ProcessPath), AuthorizationHost.GuestRoot, StringComparison.OrdinalIgnoreCase);
+            var request = AuthorizationHost.Parse(e.Args, SessionLaunch.WindowsSid(), inSandbox);
+            var dialog = new SessionDialog(request.Key, request.Options, request.Portal, request.Host);
+            dialog.ShowInTaskbar = true;
+            dialog.WindowStartupLocation = WindowStartupLocation.CenterScreen;
+            dialog.Closed += (_, _) => dialog.Dispose();
+            MainWindow = dialog;
             MainWindow.Show();
         }
         catch (Exception ex)

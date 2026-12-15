@@ -18,12 +18,17 @@ internal sealed record ProxyTestResult(DateTimeOffset TestedAt, long DurationMs,
     public string Label() => Success ? "✓ OK" : StatusCode is int code ? $"HTTP {code}"
         : TimedOut ? "Hết thời gian" : "Lỗi kết nối";
 
-    public string Description() => StatusCode is int code ? $"accounts.google.com trả về HTTP {code}."
+    public string Description() => StatusCode == 407 ? "Proxy từ chối xác thực. Kiểm tra user, mật khẩu và loại proxy."
+        : StatusCode is int code ? $"accounts.google.com trả về HTTP {code}."
         : TimedOut ? "Hết thời gian chờ kết nối qua proxy."
         : "Không kết nối được tới accounts.google.com qua proxy. Kiểm tra địa chỉ, cổng và quyền truy cập.";
 }
 
-internal sealed record SessionPreferences(string Proxy, bool UseEdge);
+internal sealed record SessionPreferences(string Proxy, bool UseEdge, string? ProxyAuthId = null)
+{
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string Route => ProxyAuthId == null ? Proxy : Proxy + "#" + ProxyAuthId;
+}
 
 internal sealed record ProfileDetails(DateOnly? CreatedOn, bool Estimated, string? Tag = null,
     ModelTestResult? LastTest = null, bool Favorite = false, string? Note = null,
@@ -58,12 +63,28 @@ internal sealed class ProfileCatalog
         {
             _entries = JsonSerializer.Deserialize<Dictionary<string, ProfileDetails>>(File.ReadAllText(path))
                 ?? throw new JsonException("Thiếu dữ liệu nhóm.");
-            if (_entries.Values.Any(details => details is null || details.Session is { Proxy: null }))
-                throw new JsonException("Dữ liệu nhóm không hợp lệ.");
+            ValidateProxySettings();
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
             _entries = new();
+        }
+    }
+
+    private void ValidateProxySettings()
+    {
+        foreach (var details in _entries.Values)
+        {
+            if (details == null) throw new JsonException("Dữ liệu nhóm không hợp lệ.");
+            if (details.Session is not { } session) continue;
+            // Refuse inline secrets even if the file was edited outside the UI.
+            try
+            {
+                if (session.Proxy == null || SessionLaunch.NormalizeProxy(session.Proxy) != session.Proxy ||
+                    (session.ProxyAuthId != null && (session.Proxy.Length == 0 || !Guid.TryParseExact(session.ProxyAuthId, "N", out _))))
+                    throw new JsonException("Cấu hình proxy không hợp lệ.");
+            }
+            catch (InvalidOperationException) { throw new JsonException("Cấu hình proxy không hợp lệ."); }
         }
     }
 
@@ -115,7 +136,7 @@ internal sealed class ProfileCatalog
         _entries[Key(target)] = previous with
         {
             Session = preferences,
-            LastProxyTest = previous.Session?.Proxy == preferences.Proxy ? previous.LastProxyTest : null
+            LastProxyTest = previous.Session?.Route == preferences.Route ? previous.LastProxyTest : null
         };
         _dirty = true;
     }
@@ -124,7 +145,7 @@ internal sealed class ProfileCatalog
     {
         var details = Get(target);
         // A profile can be edited, removed or tested again while a connection is pending.
-        if (string.IsNullOrWhiteSpace(proxy) || details.Session?.Proxy != proxy ||
+        if (string.IsNullOrWhiteSpace(proxy) || details.Session?.Route != proxy ||
             details.LastProxyTest?.TestedAt > result.TestedAt) return false;
         _entries[Key(target)] = details with { LastProxyTest = result };
         _dirty = true;
@@ -170,6 +191,7 @@ internal sealed class ProfileCatalog
     public void Save()
     {
         if (!_dirty || _path == null) return;
+        ValidateProxySettings();
         Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
         string temp = _path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
